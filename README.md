@@ -4,10 +4,11 @@ An asynchronous, idempotent and resumable bulk stage move for up to 50,000 oppor
 built on NestJS and PostgreSQL. PostgreSQL is the only coordinator: it holds the data, the job
 queue, the checkpoints and the progress. There is no Redis, Kafka or scheduler.
 
-> **Status: milestone M2 (Part 1 endpoints).** The two processes, the database, the migration
-> runner, the full domain schema with its constraints, a development seed and the Part 1 API
-> (create, move one, list a stage) are in place. Bulk submission (M3) and worker execution
-> (M4 onward) are not implemented yet.
+> **Status: milestone M3 (bulk submission).** The two processes, the database, the migration
+> runner, the domain schema with its constraints, a development seed, the Part 1 API and
+> idempotent bulk submission (`POST /bulk-moves`) are in place. Jobs are accepted with their
+> target set materialized, but nothing executes them yet: worker execution starts in M4, and the
+> progress and items endpoints arrive in M7.
 
 ## Prerequisites
 
@@ -102,6 +103,48 @@ curl -s -H 'X-Workspace-Id: 1' -H 'content-type: application/json' \
 curl -s -H 'X-Workspace-Id: 2' 'localhost:3000/stages/1/opportunities'   # 404: Acme's stage
 ```
 
+## Bulk submission (`POST /bulk-moves`)
+
+```sh
+curl -s -i -H 'X-Workspace-Id: 1' -H 'Idempotency-Key: demo-001' -H 'content-type: application/json' \
+     -d '{"destination_stage_id": 3, "filters": {"stage_ids": [1, 2], "statuses": ["open"]}}' \
+     localhost:3000/bulk-moves
+```
+
+A `202` means the job row and its complete target set (`bulk_job_items`) committed together, in
+one READ COMMITTED transaction on the API's submission pool. The target set is the committed
+state visible when the materializing `INSERT … SELECT` starts. Deals created later are not
+added, and deals edited later keep their snapshotted `expected_version` and stage.
+
+- **Request:** `destination_stage_id` (required) and `filters` (optional; `{}` or omitted means
+  the whole workspace). The filters are `stage_ids`, `owner_ids` and `statuses` (1–100 unique
+  values each), `value_min_cents` and `value_max_cents` (inclusive), and `created_from`
+  (inclusive) and `created_to` (exclusive), ISO-8601 with an explicit offset. All filters are
+  ANDed. Deals already in the destination are excluded rather than rejected.
+- **Response:** `{job_id, status, total_count, created_at, links}`. `status` is `queued`, or
+  `completed` with `total_count: 0` when nothing matches.
+- **Idempotency:** the `Idempotency-Key` header (1–255 characters, required) is unique per
+  workspace, and the job row is the durable record. The same key with a canonically equal
+  request returns the same job with its current state and `Idempotent-Replayed: true`. The same
+  key with a different request is `422 idempotency_key_reused`. Rejections (400, 422) and
+  timeouts commit nothing, so the key can be retried.
+- **Canonical request hash:** SHA-256 over the destination plus filters, with keys sorted, arrays
+  sorted, timestamps normalized to UTC and absent filters omitted. Key order, array order and
+  equivalent timestamps do not change it.
+- **Cap:** the materialization reads at most 50,001 rows. At 50,001 the whole transaction rolls
+  back: `422 too_many_targets`.
+- **Errors:** `400 missing_idempotency_key`, `400 validation_failed`, `422 invalid_destination`,
+  `422 invalid_stage_filter`, `422 too_many_targets`, `422 idempotency_key_reused`, and `503
+  submission_timeout`. The last one carries `details.outcome`: `not_committed` for a statement
+  or lock timeout or a full pool, and `unknown` if the connection failed during COMMIT. Either
+  way, retry with the same key.
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `API_SUBMISSION_POOL_MAX` | 2 | Submission pool size, separate from the interactive pool (5) |
+| `SUBMISSION_ACQUIRE_TIMEOUT_MS` | 10000 | Longest wait for a free submission connection |
+| `SUBMISSION_STATEMENT_TIMEOUT_MS` | 15000 | `statement_timeout` of the submission transaction (`lock_timeout` is 2s) |
+
 ## Seed
 
 `make seed` (part of `make demo`) loads a small development dataset (`src/seed/dev-dataset.ts`):
@@ -163,7 +206,10 @@ first.
 | `opportunities-move.spec.ts` | Move: stage, version + 1 and exactly one `manual` transition; same-stage no-op; 404/422/400 cases; rollback when the transition insert fails; `503 busy_retry` after `lock_timeout`; concurrent moves serialized |
 | `stage-listing.spec.ts` | Listing: ascending ids, default and bounded `limit`, cursor walk across pages with no duplicates or gaps, empty stage, isolation, 404/400 cases, index range scan with no sort |
 | `schema.spec.ts` | Every domain constraint, asserted by SQLSTATE and constraint name: tenant FKs, lease, progress, items, transitions. Also the architecture's write sequence is admitted, and the catalog (tables, indexes, FKs, CHECKs) is exact |
-| `stack/stack.stack.ts` | The running stack: migrated, API healthy over the network, 2 workers each holding 1 connection, seeded workspaces served and isolated (read-only) |
+| `bulk-canonical.spec.ts` | Canonical JSON and request hash (key order, array order, equivalent timestamps, omitted vs empty filters, determinism), every request validation rule, timestamp parsing, Idempotency-Key rules |
+| `bulk-submission.spec.ts` | T1 (10 concurrent identical submissions, 5 rounds: one job, items present at every response), T2, replays, per-workspace keys, every filter and their AND, zero targets, isolation, snapshot semantics (later edits, in-flight edits), the unique-index wait (lock timeout, holder commits, holder rolls back), statement timeout, item-insert failure, COMMIT rejected, connection lost during COMMIT, submission-pool exhaustion |
+| `bulk-cap.spec.ts` | 50,001 targets: 422 with nothing left behind; then the same key with 50,000 targets: 202 with a dense 1..50,000 sequence |
+| `stack/stack.stack.ts` | The running stack: migrated, API healthy over the network, 2 workers each holding 1 connection, seeded workspaces served and isolated (read-only), a zero-target submission replayed across runs |
 
 ## Layout
 
@@ -177,6 +223,7 @@ src/
   workspaces/                   X-Workspace-Id guard
   opportunities/                Part 1 endpoints: controller, service, SQL repository
   stages/                       stage lookups
+  bulk-moves/                   POST /bulk-moves: canonical hash, submission transaction, submission pool
   worker/                       worker module (idle in M0)
   migrations/                   migration runner
   seed/                         seed steps and runner

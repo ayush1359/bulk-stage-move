@@ -8,8 +8,11 @@ import { runMigrations } from '../src/migrations/runner';
 import { createScratchDb, REPO_MIGRATIONS, type ScratchDb, testConfig } from './helpers';
 
 /** The real API (all modules, guard, filter) on a free loopback port, against `databaseUrl`. */
-export async function startApi(databaseUrl: string): Promise<{ app: INestApplication; base: string }> {
-  const config = testConfig('api', { DATABASE_URL: databaseUrl, DB_CONNECT_TIMEOUT_MS: '1000' });
+export async function startApi(
+  databaseUrl: string,
+  env: Record<string, string> = {},
+): Promise<{ app: INestApplication; base: string }> {
+  const config = testConfig('api', { DATABASE_URL: databaseUrl, DB_CONNECT_TIMEOUT_MS: '1000', ...env });
   const app = await createApiApp(config, new JsonLogger('api', 'test', 'fatal'));
   await app.listen(0, '127.0.0.1');
   const { port } = (app.getHttpServer() as Server).address() as AddressInfo;
@@ -22,7 +25,7 @@ export async function startApi(databaseUrl: string): Promise<{ app: INestApplica
  */
 export interface ResponseBody {
   [key: string]: unknown;
-  error: { code: string; message: string; details: { fields?: Record<string, string> } };
+  error: { code: string; message: string; details: { fields?: Record<string, string>; [key: string]: unknown } };
   opportunity: { id: number; stage_id: number; version: number; [key: string]: unknown };
   transition: Record<string, unknown> | null;
   data: { id: number; [key: string]: unknown }[];
@@ -31,11 +34,15 @@ export interface ResponseBody {
   status: string;
   created_at: string;
   updated_at: string;
+  job_id: number;
+  total_count: number;
+  links: { self: string; items: string };
 }
 
 export interface HttpResult<T = ResponseBody> {
   status: number;
   body: T;
+  headers: Headers;
 }
 
 /** fetch wrapper: JSON in, JSON out. `workspace: null` omits the header. */
@@ -43,9 +50,14 @@ export function httpClient(base: string) {
   return async function request<T = ResponseBody>(
     method: 'GET' | 'POST',
     path: string,
-    opts: { workspace?: number | string | null; body?: unknown; rawBody?: string } = {},
+    opts: {
+      workspace?: number | string | null;
+      body?: unknown;
+      rawBody?: string;
+      headers?: Record<string, string>;
+    } = {},
   ): Promise<HttpResult<T>> {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...opts.headers };
     if (opts.workspace !== null && opts.workspace !== undefined) headers['x-workspace-id'] = String(opts.workspace);
     let body: string | undefined;
     if (opts.rawBody !== undefined || opts.body !== undefined) {
@@ -54,7 +66,7 @@ export function httpClient(base: string) {
     }
     const res = await fetch(`${base}${path}`, { method, headers, body });
     const text = await res.text();
-    return { status: res.status, body: (text ? JSON.parse(text) : null) as T };
+    return { status: res.status, body: (text ? JSON.parse(text) : null) as T, headers: res.headers };
   };
 }
 

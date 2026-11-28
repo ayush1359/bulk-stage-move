@@ -71,4 +71,33 @@ describe('running stack', () => {
 
     expect((await list(acme.stage)).status).toBe(400);
   });
+
+  // A zero-target submission under a fixed key: the first demo run creates a completed job,
+  // every later run (new processes, same database) must replay it.
+  it('accepts a bulk submission and replays it idempotently across runs', async () => {
+    const acme = await withClient(adminUrl(), async (c) => {
+      const { rows } = await c.query<{ ws: number; stage: number }>(
+        `SELECT w.id::int AS ws, min(s.id)::int AS stage FROM workspaces w
+           JOIN stages s ON s.workspace_id = w.id WHERE w.name = 'Acme Corp' GROUP BY 1`,
+      );
+      return rows[0]!;
+    });
+    const post = () =>
+      fetch(`${apiUrl}/bulk-moves`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-workspace-id': String(acme.ws),
+          'idempotency-key': 'stack-check-zero-targets',
+        },
+        body: JSON.stringify({ destination_stage_id: acme.stage, filters: { owner_ids: [999_999] } }),
+      });
+    const first = await post();
+    const second = await post();
+    expect([first.status, second.status]).toEqual([202, 202]);
+    expect(second.headers.get('idempotent-replayed')).toBe('true');
+    const [a, b] = (await Promise.all([first.json(), second.json()])) as { job_id: number; status: string }[];
+    expect(b).toEqual(a);
+    expect(a?.status).toBe('completed');
+  });
 });

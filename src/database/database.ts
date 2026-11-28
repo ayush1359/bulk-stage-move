@@ -6,14 +6,19 @@ import { type JsonLogger, serializeError } from '../common/logger';
  * Creates this process's connection pool. Each process owns exactly one bounded pool (Section 10);
  * application_name makes every connection attributable in pg_stat_activity.
  */
-export function createPool(config: AppConfig, logger: JsonLogger): Pool {
+export function createPool(
+  config: AppConfig,
+  logger: JsonLogger,
+  options: { purpose?: string; max?: number; acquireTimeoutMs?: number } = {},
+): Pool {
   const pool = new Pool({
     connectionString: config.database.url,
-    max: config.database.poolMax,
-    connectionTimeoutMillis: config.database.connectTimeoutMs,
+    max: options.max ?? config.database.poolMax,
+    // Bounds both waiting for a free pooled connection and opening a new one.
+    connectionTimeoutMillis: options.acquireTimeoutMs ?? config.database.connectTimeoutMs,
     // The worker keeps its single connection open; idle API connections are recycled.
     idleTimeoutMillis: config.role === 'worker' ? 0 : 30_000,
-    application_name: applicationName(config),
+    application_name: applicationName(config, options.purpose),
   });
   // An idle client can fail (e.g. the server restarts). Without a listener pg would crash the process.
   pool.on('error', (err) => {
@@ -22,8 +27,9 @@ export function createPool(config: AppConfig, logger: JsonLogger): Pool {
   return pool;
 }
 
-export function applicationName(config: Pick<AppConfig, 'role' | 'instanceId'>): string {
-  return `bsm-${config.role}:${config.instanceId}`.slice(0, 63);
+export function applicationName(config: Pick<AppConfig, 'role' | 'instanceId'>, purpose?: string): string {
+  const role = purpose ? `${config.role}-${purpose}` : config.role;
+  return `bsm-${role}:${config.instanceId}`.slice(0, 63);
 }
 
 /** Round-trips to the server. Throws if the database is unreachable. */
@@ -52,6 +58,7 @@ export type Queryable = Pick<Pool, 'query'> | Pick<PoolClient, 'query'>;
  */
 export async function withTransaction<T>(pool: Pool, fn: (tx: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
+  const unguard = guardCheckedOutClient(client);
   let broken: Error | undefined;
   try {
     await client.query('BEGIN');
@@ -64,8 +71,23 @@ export async function withTransaction<T>(pool: Pool, fn: (tx: PoolClient) => Pro
     });
     throw err;
   } finally {
+    unguard();
     client.release(broken);
   }
+}
+
+/**
+ * pg-pool removes its error listener while a client is checked out. If the connection then dies
+ * between statements, the client emits 'error' with no listener, which would crash the process.
+ * The failure still surfaces through the next query; this listener only prevents the crash.
+ * Returns the function that removes it (call before release).
+ */
+export function guardCheckedOutClient(client: PoolClient): () => void {
+  const ignore = (): void => undefined;
+  client.on('error', ignore);
+  return () => {
+    client.removeListener('error', ignore);
+  };
 }
 
 /** True when `err` is a PostgreSQL error with this SQLSTATE (e.g. '55P03' lock_not_available). */

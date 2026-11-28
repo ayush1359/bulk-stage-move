@@ -20,6 +20,8 @@ export interface AppConfig {
     connectTimeoutMs: number;
   };
   api: { host: string; port: number };
+  /** API submission pool (Section 10): a bulkhead so bulk submissions never use interactive connections. */
+  submission: { poolMax: number; acquireTimeoutMs: number; statementTimeoutMs: number };
   worker: { readyFile: string | null };
   migrationsDir: string;
 }
@@ -87,6 +89,13 @@ export function loadConfig(role: ProcessRole, env: Env = process.env): AppConfig
     },
     // PORT=0 asks the OS for a free port (used by tests).
     api: { host: env.API_HOST || '0.0.0.0', port: int('PORT', 3000, 0, 65535) },
+    submission: {
+      poolMax: int('API_SUBMISSION_POOL_MAX', 2, 1, 20),
+      // Bounded wait for a free submission connection; past it the request gets 503.
+      acquireTimeoutMs: int('SUBMISSION_ACQUIRE_TIMEOUT_MS', 10_000, 100, 120_000),
+      // statement_timeout for the submission transaction (Section 5: 15s, tuned by benchmark).
+      statementTimeoutMs: int('SUBMISSION_STATEMENT_TIMEOUT_MS', 15_000, 100, 600_000),
+    },
     worker: { readyFile: env.WORKER_READY_FILE || null },
     // Resolves to <repo>/migrations from both src/config (tests) and dist/config (built).
     migrationsDir: env.MIGRATIONS_DIR || resolve(__dirname, '../../migrations'),

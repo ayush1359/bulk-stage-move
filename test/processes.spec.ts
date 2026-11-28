@@ -54,7 +54,14 @@ describe('process entry points (dist/main.*.js)', () => {
         proc.child.kill(signal);
         expect(await proc.exit).toBe(0);
         expect(proc.logs.map((l) => l.msg)).toEqual(
-          expect.arrayContaining(['api starting', 'api listening', 'shutdown started', 'database pool closed', 'shutdown complete']),
+          expect.arrayContaining([
+            'api starting',
+            'api listening',
+            'shutdown started',
+            'database pool closed',
+            'submission pool closed',
+            'shutdown complete',
+          ]),
         );
         expect(proc.logs.find(byMsg('shutdown started'))).toMatchObject({ signal });
         expectCleanStructuredLogs(proc, 'api', 'api-proc');

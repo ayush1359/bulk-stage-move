@@ -38,6 +38,34 @@ export const Errors = {
     new ApiError(404, 'stage_not_found', 'The stage does not exist in this workspace.'),
   busyRetry: () =>
     new ApiError(503, 'busy_retry', 'The opportunity is locked by another operation. Retry shortly.'),
+  missingIdempotencyKey: () =>
+    new ApiError(400, 'missing_idempotency_key', 'The Idempotency-Key header is required.'),
+  invalidDestination: () =>
+    new ApiError(422, 'invalid_destination', 'The destination stage does not exist in this workspace.'),
+  invalidStageFilter: () =>
+    new ApiError(422, 'invalid_stage_filter', 'A stage in filters.stage_ids does not exist in this workspace.'),
+  tooManyTargets: (max: number) =>
+    new ApiError(422, 'too_many_targets', `The request matches more than ${max} opportunities.`, { max }),
+  idempotencyKeyReused: () =>
+    new ApiError(
+      422,
+      'idempotency_key_reused',
+      'This Idempotency-Key was already used with a different request.',
+    ),
+  /**
+   * 503 submission_timeout. `not_committed`: the submission certainly left nothing behind.
+   * `unknown`: the connection failed during COMMIT, so the outcome cannot be known here. In both
+   * cases retrying with the same Idempotency-Key is safe and returns the job if one exists.
+   */
+  submissionTimeout: (outcome: 'not_committed' | 'unknown') =>
+    new ApiError(
+      503,
+      'submission_timeout',
+      outcome === 'not_committed'
+        ? 'The submission did not complete in time and nothing was committed. Retry with the same Idempotency-Key.'
+        : 'The submission outcome is unknown. Retry with the same Idempotency-Key to obtain the job if it was created.',
+      { outcome },
+    ),
 };
 
 interface ErrorBody {

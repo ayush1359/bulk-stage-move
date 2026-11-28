@@ -14,6 +14,8 @@ describe('loadConfig', () => {
       worker: { readyFile: null },
     });
     expect(loadConfig('worker', { DATABASE_URL: URL_OK }).database.poolMax).toBe(1);
+    // Section 10: a separate, bounded submission pool of 2.
+    expect(api.submission).toEqual({ poolMax: 2, acquireTimeoutMs: 10_000, statementTimeoutMs: 15_000 });
   });
 
   it('reads overrides', () => {
