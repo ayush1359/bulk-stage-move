@@ -23,6 +23,9 @@ export const SUBMISSION_POOL = Symbol('SUBMISSION_POOL');
 const LOCK_NOT_AVAILABLE = '55P03';
 /** statement_timeout (or a cancel) aborted a statement. */
 const QUERY_CANCELED = '57014';
+const FOREIGN_KEY_VIOLATION = '23503';
+/** bulk_jobs (workspace_id, dest_stage_id) -> stages (workspace_id, id): the destination check. */
+const DEST_STAGE_FK = 'bulk_jobs_workspace_id_dest_stage_id_fkey';
 
 export interface SubmissionResult {
   job: JobHandle;
@@ -34,7 +37,9 @@ type Phase = 'before_commit' | 'commit' | 'committed';
 
 /**
  * POST /bulk-moves (Section 5). One READ COMMITTED transaction on the submission pool:
- * job row + idempotency claim, INSERT ... SELECT of the target set, cap check, finalize, COMMIT.
+ * job row + idempotency claim (destination checked by its FK), source-stage check, INSERT ...
+ * SELECT of the target set, cap check, finalize, COMMIT. Idempotency is decided before any
+ * validation that depends on mutable state, so a replay is judged only by key and request hash.
  * The caller gets 202 only after COMMIT returns, so an accepted job always has its complete,
  * durable target set. Nothing about the job lives in process memory.
  */
@@ -62,9 +67,10 @@ export class BulkMovesService {
         [String(this.config.submission.statementTimeoutMs)],
       );
 
-      await this.assertStagesInWorkspace(client, workspaceId, request);
-
-      const jobId = await insertJob(client, {
+      // Idempotency first (step 1). A conflicting key inserts no row, so nothing below runs and
+      // stage changes made after the original submission cannot turn a valid replay into an error.
+      // For a new key, the composite FK on (workspace_id, dest_stage_id) is the destination check.
+      const jobId = await this.insertJobOrRejectDestination(client, {
         workspaceId,
         key: idempotencyKey,
         hash,
@@ -82,6 +88,10 @@ export class BulkMovesService {
         if (!existing.request_hash.equals(hash)) throw Errors.idempotencyKeyReused();
         return { job: withoutHash(existing), replayed: true };
       }
+
+      // A new job: its source-stage filter must name stages of this workspace. On failure the
+      // job row rolls back with everything else, so the key stays unused.
+      await this.assertStageFilterInWorkspace(client, workspaceId, request);
 
       const total = await materializeItems(
         client,
@@ -129,12 +139,31 @@ export class BulkMovesService {
     }
   }
 
-  /** 422 for a destination or source-stage filter outside the workspace (destination first). */
-  private async assertStagesInWorkspace(client: PoolClient, workspaceId: number, request: BulkMoveRequest): Promise<void> {
-    const wanted = [request.destination_stage_id, ...(request.filters.stage_ids ?? [])];
-    const found = await existingStageIds(client, workspaceId, wanted);
-    if (!found.has(request.destination_stage_id)) throw Errors.invalidDestination();
-    if ((request.filters.stage_ids ?? []).some((id) => !found.has(id))) throw Errors.invalidStageFilter();
+  /** The job insert; a destination outside the workspace fails its composite FK: 422. */
+  private async insertJobOrRejectDestination(
+    client: PoolClient,
+    job: Parameters<typeof insertJob>[1],
+  ): Promise<number | null> {
+    try {
+      return await insertJob(client, job);
+    } catch (err) {
+      if (isPgError(err, FOREIGN_KEY_VIOLATION) && (err as { constraint?: string }).constraint === DEST_STAGE_FK) {
+        throw Errors.invalidDestination();
+      }
+      throw err;
+    }
+  }
+
+  /** 422 when filters.stage_ids names a stage outside the workspace (scoped: foreign looks missing). */
+  private async assertStageFilterInWorkspace(
+    client: PoolClient,
+    workspaceId: number,
+    request: BulkMoveRequest,
+  ): Promise<void> {
+    const stageIds = request.filters.stage_ids;
+    if (!stageIds) return;
+    const found = await existingStageIds(client, workspaceId, stageIds);
+    if (stageIds.some((id) => !found.has(id))) throw Errors.invalidStageFilter();
   }
 
   /** Wake-up hint for workers, after COMMIT. Losing it costs one poll interval, never correctness. */
