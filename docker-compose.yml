@@ -1,0 +1,96 @@
+name: bulk-stage-move
+
+x-app: &app
+  build: { context: ., target: runtime }
+  image: bulk-stage-move:local
+  init: true # tini as PID 1: forwards SIGTERM to node and reaps children
+  environment: &app-env
+    DATABASE_URL: postgres://${POSTGRES_USER:?run "make env"}:${POSTGRES_PASSWORD:?run "make env"}@db:5432/${POSTGRES_DB:?run "make env"}
+    LOG_LEVEL: ${LOG_LEVEL:-log}
+    SHUTDOWN_TIMEOUT_MS: "10000"
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?run "make env"}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run "make env"}
+      POSTGRES_DB: ${POSTGRES_DB:?run "make env"}
+    ports: ["127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # One-shot: applies pending migrations, then exits. api/worker start only if it exits 0.
+  migrate:
+    <<: *app
+    command: ["node", "dist/cli/migrate.js", "up"]
+    restart: "no"
+    depends_on:
+      db: { condition: service_healthy }
+
+  api:
+    <<: *app
+    command: ["node", "dist/main.api.js"]
+    environment:
+      <<: *app-env
+      PORT: "3000"
+    ports: ["127.0.0.1:${API_HOST_PORT:-3000}:3000"]
+    restart: unless-stopped
+    stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      db: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+
+  worker:
+    <<: *app
+    command: ["node", "dist/main.worker.js"]
+    environment:
+      <<: *app-env
+      WORKER_READY_FILE: /tmp/worker-ready
+    deploy:
+      replicas: ${WORKER_REPLICAS:-2}
+    restart: unless-stopped
+    stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/worker-ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+    depends_on:
+      db: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+
+  # --- tools: run on demand with `docker compose run --rm <name>` -------------------------
+  seed:
+    <<: *app
+    profiles: [tools]
+    command: ["node", "dist/cli/seed.js"]
+    restart: "no"
+    depends_on:
+      db: { condition: service_healthy }
+
+  test:
+    build: { context: ., target: dev }
+    image: bulk-stage-move:dev
+    profiles: [tools]
+    command: ["sh", "-c", "npm test && npm run test:stack"]
+    environment:
+      <<: *app-env
+      LOG_LEVEL: warn
+      # Checks against the running stack (test/stack).
+      STACK_API_URL: http://api:3000
+      EXPECTED_WORKERS: ${WORKER_REPLICAS:-2}
+    depends_on:
+      db: { condition: service_healthy }
+
+volumes:
+  pgdata:

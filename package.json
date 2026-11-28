@@ -1,0 +1,42 @@
+{
+  "name": "bulk-stage-move",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Asynchronous, idempotent, resumable bulk stage move for opportunities (NestJS + PostgreSQL).",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "check": "npm run typecheck && npm run lint",
+    "start:api": "node dist/main.api.js",
+    "start:worker": "node dist/main.worker.js",
+    "migrate": "node dist/cli/migrate.js",
+    "migrate:status": "node dist/cli/migrate.js status",
+    "seed": "node dist/cli/seed.js",
+    "test": "npm run build && jest",
+    "test:stack": "jest -c jest.stack.config.js"
+  },
+  "dependencies": {
+    "@nestjs/common": "^11.2.12",
+    "@nestjs/core": "^11.2.12",
+    "@nestjs/platform-express": "^11.2.12",
+    "pg": "^8.23.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^24.19.4",
+    "@types/pg": "^8.23.1",
+    "eslint": "^10.16.0",
+    "jest": "^30.5.2",
+    "ts-jest": "^29.4.15",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0"
+  }
+}
