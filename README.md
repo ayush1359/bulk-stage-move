@@ -4,11 +4,11 @@ An asynchronous, idempotent and resumable bulk stage move for up to 50,000 oppor
 built on NestJS and PostgreSQL. PostgreSQL is the only coordinator: it holds the data, the job
 queue, the checkpoints and the progress. There is no Redis, Kafka or scheduler.
 
-> **Status: milestone M4 (worker core).** The Part 1 API, idempotent bulk submission
-> (`POST /bulk-moves`) and the worker's core execution are in place: workers claim jobs, move
-> deals in fenced chunk transactions, and complete them. Recovery hardening (retry with backoff,
-> MAX_ATTEMPTS, row mode, yielding on SIGTERM) and fairness (time slices, pacing) arrive in M5–M7,
-> and the progress and items endpoints in M7.
+> **Status: milestone M5 (concurrency and fencing).** The Part 1 API, idempotent bulk
+> submission (`POST /bulk-moves`) and the worker are in place. Every job-state write is fenced by
+> the lease token, and stale workers, crashed chunks and concurrent manual edits are covered by
+> tests T3, T5 and T7. Retry with backoff, MAX_ATTEMPTS, row mode and yielding on SIGTERM arrive
+> in M6; fairness (time slices, pacing) and the progress and items endpoints in M7.
 
 ## Prerequisites
 
@@ -170,8 +170,20 @@ relies only on polling.
   - (g) **Commit.**
 - **Completion:** when no pending item follows the cursor, the job completes only if no item in
   the whole job is pending. Otherwise the cursor was wrong: it resets to 0 and the scan repeats.
-- **Failure:** a chunk error rolls back the whole chunk and is logged. Until M6 adds retry with
-  backoff, the job is then left to its lease, and any worker reclaims it after expiry.
+- **Ownership:** every job-state write carries `lease_token = $token AND status = 'running'` and
+  checks its row count: the fence and renewal, progress and cursor, completion, cursor reset, and
+  the release after a failure. A worker whose token was replaced writes nothing.
+- **Failure:** a chunk error rolls back the whole chunk and is logged. The worker then releases
+  the job (`queued`, lease cleared, `attempts + 1`, `last_error`), guarded by its token, and the
+  job becomes claimable when its lease would have expired. M6 replaces this with classified
+  backoff and MAX_ATTEMPTS.
+- **Manual edits win:** the compare-and-set moves a deal only if its `version` and `stage_id`
+  equal the snapshot. Every opportunity write bumps `version`, so a manual move, an edit or a
+  deletion after the snapshot makes the item `skipped`. Both write paths use `lock_timeout = 2s`:
+  a chunk blocked longer rolls back, and a manual move blocked longer gets `503 busy_retry`.
+- **Test seams:** `processNextChunk` and `JobWorker` accept optional hooks (`beforeFence`,
+  `afterFetch`, `beforeCommit`) that tests use to pause, inject errors, or terminate the backend.
+  Production passes none.
 
 | Setting | Default | Purpose |
 |---|---|---|
@@ -247,6 +259,7 @@ first.
 | `worker-claim.spec.ts` | Claim fields and attempts, future `available_at`, zero-target jobs never claimed, valid leases not taken, expired-lease reclaim fencing out the old owner, one running job per workspace, the 23505 lost race, T4 (20 concurrent claimers, 10 rounds) |
 | `worker-chunk.spec.ts` | Single- and multi-chunk jobs (500/500/200), per-chunk durability, manual edits win, `not_found`, fencing, lease renewal, all-or-nothing on a mid-chunk failure, T8 (chunk applied twice; a pre-existing transition rolls the chunk back), T9 (invariant query after every chunk, cursor not trusted, completion CHECK) |
 | `worker-loop.spec.ts` | End-to-end through the loop, idle stays healthy, stop finishes the chunk in flight and starts no other, two replicas across workspaces |
+| `worker-concurrency.spec.ts` | T3 (stale worker A paused at `beforeFence`; B takes over; A's fence, release and progress writes all match 0 rows), T5 (`pg_terminate_backend` at `beforeCommit`: the chunk, counters, cursor and lease renewal roll back; a new owner completes the job), T7 (deals moved, renamed or deleted after the snapshot are skipped; a held row lock makes the CAS wait, re-check and skip), lock timeout on both write paths, statement timeout, `SET LOCAL` scoping |
 | `stack/stack.stack.ts` | The running stack: migrated, API healthy over the network, 2 workers each holding 1 connection, seeded workspaces served and isolated (read-only), a zero-target submission replayed across runs |
 
 ## Layout

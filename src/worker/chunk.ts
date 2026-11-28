@@ -49,8 +49,27 @@ export interface ChunkSettings {
   leaseTtlMs: number;
 }
 
+/**
+ * Test seams (Section 13). Each hook is optional and awaited, so a test can pause, throw, or act on
+ * the worker's backend at a precise point. Without hooks the chunk runs exactly as in production.
+ */
+export interface ChunkHooks {
+  /** Before the chunk takes a connection or opens a transaction: the worker holds nothing. */
+  beforeFence?: (lease: Lease) => void | Promise<void>;
+  /** Inside the transaction, after the fence and the fetch, before any opportunity is touched. */
+  afterFetch?: (point: { lease: Lease; backendPid: number; items: number }) => void | Promise<void>;
+  /** Inside the transaction, after every write, immediately before COMMIT. */
+  beforeCommit?: (point: { lease: Lease; backendPid: number }) => void | Promise<void>;
+}
+
 /** Runs one chunk transaction for the leased job. */
-export async function processNextChunk(pool: Pool, lease: Lease, settings: ChunkSettings): Promise<ChunkResult> {
+export async function processNextChunk(
+  pool: Pool,
+  lease: Lease,
+  settings: ChunkSettings,
+  hooks: ChunkHooks = {},
+): Promise<ChunkResult> {
+  await hooks.beforeFence?.(lease);
   const client: PoolClient = await pool.connect();
   const unguard = guardCheckedOutClient(client);
   let broken: Error | undefined;
@@ -68,11 +87,16 @@ export async function processNextChunk(pool: Pool, lease: Lease, settings: Chunk
 
     // (b) The next pending items after the cursor; none left means try to complete.
     const items = await fetchPendingItems(client, job, settings.chunkSize);
+    // Only tests pass hooks; only then is the backend pid looked up.
+    const backendPid = hooks.afterFetch || hooks.beforeCommit ? await currentBackendPid(client) : 0;
+    await hooks.afterFetch?.({ lease, backendPid, items: items.length });
+
     const result: ChunkResult =
       items.length > 0
         ? { kind: 'progressed', outcome: await applyChunk(client, job, items) }
         : await completeOrRescan(client, job);
 
+    await hooks.beforeCommit?.({ lease, backendPid });
     // (g) Everything above becomes durable together.
     await client.query('COMMIT');
     return result;
@@ -85,6 +109,11 @@ export async function processNextChunk(pool: Pool, lease: Lease, settings: Chunk
     unguard();
     client.release(broken);
   }
+}
+
+async function currentBackendPid(tx: Queryable): Promise<number> {
+  const { rows } = await tx.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  return rows[0]?.pid ?? 0;
 }
 
 /**
@@ -251,7 +280,7 @@ async function recordProgress(
             skipped_count = skipped_count + $4,
             cursor_seq = GREATEST(cursor_seq, $5),
             last_progress_at = now()
-      WHERE id = $1 AND lease_token = $2`,
+      WHERE id = $1 AND lease_token = $2 AND status = 'running'`,
     [job.jobId, job.leaseToken, outcome.moved, outcome.skipped, lastSeq],
   );
   if (rowCount !== 1) throw new Error(`job ${job.jobId}: progress write did not match the lease`);
@@ -266,7 +295,7 @@ async function completeOrRescan(tx: Queryable, job: FencedJob): Promise<ChunkRes
   const completed = await tx.query(
     `UPDATE bulk_jobs
         SET status = 'completed', finished_at = now(), lease_token = NULL, lease_expires_at = NULL
-      WHERE id = $1 AND lease_token = $2
+      WHERE id = $1 AND lease_token = $2 AND status = 'running'
         AND NOT EXISTS (SELECT 1 FROM bulk_job_items WHERE job_id = $1 AND status = 'pending')`,
     [job.jobId, job.leaseToken],
   );
@@ -276,10 +305,10 @@ async function completeOrRescan(tx: Queryable, job: FencedJob): Promise<ChunkRes
     // A scan from the start found nothing, yet the job cannot complete: never loop on that.
     throw new Error(`job ${job.jobId}: cannot complete although no pending item was found from seq 0`);
   }
-  const reset = await tx.query('UPDATE bulk_jobs SET cursor_seq = 0 WHERE id = $1 AND lease_token = $2', [
-    job.jobId,
-    job.leaseToken,
-  ]);
+  const reset = await tx.query(
+    "UPDATE bulk_jobs SET cursor_seq = 0 WHERE id = $1 AND lease_token = $2 AND status = 'running'",
+    [job.jobId, job.leaseToken],
+  );
   if (reset.rowCount !== 1) throw new Error(`job ${job.jobId}: cursor reset did not match the lease`);
   return { kind: 'rescan' };
 }

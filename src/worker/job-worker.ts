@@ -1,7 +1,8 @@
 import { type Pool } from 'pg';
 import { type JsonLogger, serializeError } from '../common/logger';
 import { claimJob, type ClaimedJob } from './claim';
-import { type ChunkResult, type ChunkSettings, processNextChunk } from './chunk';
+import { type ChunkHooks, type ChunkResult, type ChunkSettings, processNextChunk } from './chunk';
+import { releaseAfterFailure } from './lease';
 
 export interface WorkerSettings extends ChunkSettings {
   workerId: string;
@@ -17,7 +18,8 @@ export interface WorkerSettings extends ChunkSettings {
  *
  * Deferred to later milestones (Section 19): job-level retry with backoff, MAX_ATTEMPTS, row mode,
  * time slicing and pacing, and yielding on SIGTERM (M6/M7). Until then a chunk error rolls back,
- * is logged, and the job is left to its lease: when the lease expires, any worker reclaims it.
+ * is logged, and the job is released (token-guarded) to become claimable when its lease would
+ * have expired; if even that write fails, lease expiry recovers the job anyway.
  */
 export class JobWorker {
   private stopping = false;
@@ -28,6 +30,8 @@ export class JobWorker {
     private readonly pool: Pool,
     private readonly settings: WorkerSettings,
     private readonly logger: JsonLogger,
+    /** Test seams only (Section 13); production passes none. */
+    private readonly hooks: ChunkHooks = {},
   ) {}
 
   start(): void {
@@ -70,10 +74,11 @@ export class JobWorker {
       const started = Date.now();
       let result: ChunkResult;
       try {
-        result = await processNextChunk(this.pool, job, this.settings);
+        result = await processNextChunk(this.pool, job, this.settings, this.hooks);
       } catch (err) {
-        // The chunk rolled back: no partial effect. Leave the job to its lease (see class comment).
-        this.logger.error({ msg: 'chunk failed; job left to lease expiry', ...context, err: serializeError(err) }, 'Worker');
+        // The chunk rolled back: no partial effect.
+        this.logger.error({ msg: 'chunk failed', ...context, err: serializeError(err) }, 'Worker');
+        await this.release(job, err, context);
         return;
       }
 
@@ -93,6 +98,17 @@ export class JobWorker {
       }
     }
     this.logger.info('stopping between chunks; job left to lease expiry', context, 'Worker');
+  }
+
+  /** Hands the job back after a failed chunk, but only while this worker still owns it. */
+  private async release(job: ClaimedJob, failure: unknown, context: Record<string, unknown>): Promise<void> {
+    try {
+      const released = await releaseAfterFailure(this.pool, job, failure);
+      this.logger.info(released ? 'job released after failure' : 'lease lost; release wrote nothing', context, 'Worker');
+    } catch (err) {
+      // The job stays running under this lease, and lease expiry recovers it.
+      this.logger.error({ msg: 'release failed; job left to lease expiry', ...context, err: serializeError(err) }, 'Worker');
+    }
   }
 
   /** Waits for the poll interval, or less if stop() is called. */

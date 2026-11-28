@@ -4,7 +4,14 @@ import { withTransaction } from '../src/database/database';
 import { claimJob, type ClaimedJob } from '../src/worker/claim';
 import { applyChunk, type ChunkSettings, fetchPendingItems, processNextChunk } from '../src/worker/chunk';
 import { createDomainFixture, type DomainFixture, httpClient, startApi } from './api-harness';
-import { ALL_TRUE, invariants, parkActiveJobs, runToCompletion, submitJob, workerPool } from './worker-harness';
+import {
+  ALL_TRUE,
+  invariants,
+  jobWithDeals as jobWithDealsIn,
+  parkActiveJobs,
+  runToCompletion,
+  workerPool,
+} from './worker-harness';
 
 const SETTINGS: ChunkSettings = { chunkSize: 500, leaseTtlMs: 30_000 };
 
@@ -17,8 +24,6 @@ describe('chunk transaction', () => {
   let app: INestApplication;
   let request: ReturnType<typeof httpClient>;
   let pool: Pool;
-  /** Each test moves deals out of its own source stage so tests do not see each other's work. */
-  let nextStagePosition = 10;
 
   beforeAll(async () => {
     fx = await createDomainFixture();
@@ -34,25 +39,7 @@ describe('chunk transaction', () => {
   });
   beforeEach(() => parkActiveJobs(fx.sql));
 
-  /** A fresh source stage in workspace A holding `count` deals, and a job moving them to a2. */
-  async function jobWithDeals(count: number): Promise<{ jobId: number; source: number; deals: number[] }> {
-    const { rows } = await fx.sql.query<{ id: string }>(
-      "INSERT INTO stages (workspace_id, name, position) VALUES ($1, 'Source', $2) RETURNING id",
-      [fx.ws.a, nextStagePosition++],
-    );
-    const source = Number(rows[0]?.id);
-    const deals = await fx.sql.query<{ id: number }>(
-      `INSERT INTO opportunities (workspace_id, stage_id, owner_id, name, value_cents)
-       SELECT $1, $2, 1, 'deal ' || g, g FROM generate_series(1, $3) g RETURNING id::int AS id`,
-      [fx.ws.a, source, count],
-    );
-    const { jobId, total } = await submitJob(request, fx.ws.a, {
-      destination_stage_id: fx.stage.a2,
-      filters: { stage_ids: [source] },
-    });
-    expect(total).toBe(count);
-    return { jobId, source, deals: deals.rows.map((r) => r.id).sort((x, y) => x - y) };
-  }
+  const jobWithDeals = (count: number) => jobWithDealsIn(fx, request, count);
 
   async function job(jobId: number): Promise<Record<string, unknown>> {
     const { rows } = await fx.sql.query<Record<string, unknown>>('SELECT * FROM bulk_jobs WHERE id = $1', [jobId]);

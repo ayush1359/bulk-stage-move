@@ -4,7 +4,7 @@ import { JsonLogger } from '../src/common/logger';
 import { createPool } from '../src/database/database';
 import { claimJob, type ClaimedJob } from '../src/worker/claim';
 import { type ChunkResult, type ChunkSettings, processNextChunk } from '../src/worker/chunk';
-import { type httpClient } from './api-harness';
+import { type DomainFixture, type httpClient } from './api-harness';
 import { testConfig } from './helpers';
 
 /** A worker connection pool exactly as a replica gets it (role worker: 1 connection). */
@@ -95,3 +95,43 @@ export const ALL_TRUE = {
   history_matches_items: true,
   total_accounted: true,
 };
+
+let nextSourcePosition = 10;
+
+/**
+ * A fresh source stage in workspace A holding `count` deals, and a submitted job moving them to
+ * `destination` (a2 by default). Tests that each use their own source stage never see each
+ * other's deals.
+ */
+export async function jobWithDeals(
+  fx: DomainFixture,
+  request: ReturnType<typeof httpClient>,
+  count: number,
+  destination: number = fx.stage.a2,
+): Promise<{ jobId: number; source: number; deals: number[] }> {
+  const { rows } = await fx.sql.query<{ id: string }>(
+    "INSERT INTO stages (workspace_id, name, position) VALUES ($1, 'Source', $2) RETURNING id",
+    [fx.ws.a, nextSourcePosition++],
+  );
+  const source = Number(rows[0]?.id);
+  const inserted = await fx.sql.query<{ id: number }>(
+    `INSERT INTO opportunities (workspace_id, stage_id, owner_id, name, value_cents)
+     SELECT $1, $2, 1, 'deal ' || g, g FROM generate_series(1, $3) g RETURNING id::int AS id`,
+    [fx.ws.a, source, count],
+  );
+  const { jobId, total } = await submitJob(request, fx.ws.a, {
+    destination_stage_id: destination,
+    filters: { stage_ids: [source] },
+  });
+  if (total !== count) throw new Error(`expected ${count} targets, got ${total}`);
+  return { jobId, source, deals: inserted.rows.map((r) => r.id).sort((x, y) => x - y) };
+}
+
+/** A one-shot signal: `open()` releases everyone awaiting `opened`. */
+export function gate(): { open: () => void; opened: Promise<void> } {
+  let open: () => void = () => undefined;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { open, opened };
+}
