@@ -37,7 +37,7 @@ seed: db ## Seed the small development dataset (idempotent)
 test: db ## Unit + integration tests (real PostgreSQL, scratch databases)
 	$(COMPOSE) run --rm test npm test
 
-test-stack: ## Checks against the running stack (requires `make up`)
+test-stack: env ## Checks against the running stack (requires `make up`)
 	$(COMPOSE) run --rm test npm run test:stack
 
 demo: build up seed ## Build, start db, migrate, start api + workers, seed, run all tests
@@ -48,16 +48,16 @@ demo: build up seed ## Build, start db, migrate, start api + workers, seed, run 
 
 demo-clean: reset demo ## Same as demo, starting from an empty database volume
 
-ps: ## Show service status
+ps: env ## Show service status
 	$(COMPOSE) ps
 
-logs: ## Follow logs of all services
+logs: env ## Follow logs of all services
 	$(COMPOSE) logs -f --tail=100
 
-down: ## Stop and remove containers (keeps the database volume)
+down: env ## Stop and remove containers (keeps the database volume)
 	$(COMPOSE) --profile tools down --remove-orphans
 
-reset: ## Stop everything and delete the database volume
+reset: env ## Stop everything and delete the database volume
 	$(COMPOSE) --profile tools down --volumes --remove-orphans
 
 check: ## Type-check and lint on the host (needs Node 24 and `npm ci`)
