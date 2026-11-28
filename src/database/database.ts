@@ -19,6 +19,9 @@ export function createPool(
     // The worker keeps its single connection open; idle API connections are recycled.
     idleTimeoutMillis: config.role === 'worker' ? 0 : 30_000,
     application_name: applicationName(config, options.purpose),
+    // Worker sessions: a connection frozen inside a transaction is killed after 15s, which
+    // releases its row locks (Section 6). API transactions are short and need no such guard.
+    ...(config.role === 'worker' ? { idle_in_transaction_session_timeout: 15_000 } : {}),
   });
   // An idle client can fail (e.g. the server restarts). Without a listener pg would crash the process.
   pool.on('error', (err) => {

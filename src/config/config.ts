@@ -22,7 +22,15 @@ export interface AppConfig {
   api: { host: string; port: number };
   /** API submission pool (Section 10): a bulkhead so bulk submissions never use interactive connections. */
   submission: { poolMax: number; acquireTimeoutMs: number; statementTimeoutMs: number };
-  worker: { readyFile: string | null };
+  worker: {
+    readyFile: string | null;
+    /** Items per chunk transaction (Section 6: 500). */
+    chunkSize: number;
+    /** Lease length; renewed at the start of every chunk (Section 6: 30s). */
+    leaseTtlMs: number;
+    /** Pause between claim attempts when no job is available (Section 6: 1s). */
+    pollIntervalMs: number;
+  };
   migrationsDir: string;
 }
 
@@ -96,7 +104,13 @@ export function loadConfig(role: ProcessRole, env: Env = process.env): AppConfig
       // statement_timeout for the submission transaction (Section 5: 15s, tuned by benchmark).
       statementTimeoutMs: int('SUBMISSION_STATEMENT_TIMEOUT_MS', 15_000, 100, 600_000),
     },
-    worker: { readyFile: env.WORKER_READY_FILE || null },
+    // Initial values from Section 6, tuned later by benchmark; tests shrink them (Section 13).
+    worker: {
+      readyFile: env.WORKER_READY_FILE || null,
+      chunkSize: int('WORKER_CHUNK_SIZE', 500, 1, 5_000),
+      leaseTtlMs: int('WORKER_LEASE_TTL_MS', 30_000, 1_000, 600_000),
+      pollIntervalMs: int('WORKER_POLL_INTERVAL_MS', 1_000, 10, 60_000),
+    },
     // Resolves to <repo>/migrations from both src/config (tests) and dist/config (built).
     migrationsDir: env.MIGRATIONS_DIR || resolve(__dirname, '../../migrations'),
   };

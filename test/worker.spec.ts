@@ -2,9 +2,17 @@ import { existsSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runMigrations } from '../src/migrations/runner';
 import { JsonLogger } from '../src/common/logger';
 import { createWorkerApp } from '../src/worker/worker.module';
-import { createScratchDb, type ScratchDb, testConfig, UNREACHABLE_DB_URL, withClient } from './helpers';
+import {
+  createScratchDb,
+  REPO_MIGRATIONS,
+  type ScratchDb,
+  testConfig,
+  UNREACHABLE_DB_URL,
+  withClient,
+} from './helpers';
 
 async function workerConnections(db: ScratchDb, appName: string): Promise<number> {
   return withClient(db.url, async (c) => {
@@ -20,6 +28,8 @@ describe('worker (in-process)', () => {
   let db: ScratchDb;
   beforeAll(async () => {
     db = await createScratchDb();
+    // The worker's job loop needs the schema (it polls bulk_jobs from its first second).
+    await withClient(db.url, (c) => runMigrations(c, REPO_MIGRATIONS));
   });
   afterAll(() => db.drop());
 
@@ -34,10 +44,12 @@ describe('worker (in-process)', () => {
     });
 
     const app = await createWorkerApp(config, logger);
-    expect(existsSync(readyFile)).toBe(true);
-    expect(await workerConnections(db, 'bsm-worker:w-inproc')).toBe(1);
-
-    await app.close();
+    try {
+      expect(existsSync(readyFile)).toBe(true);
+      expect(await workerConnections(db, 'bsm-worker:w-inproc')).toBe(1);
+    } finally {
+      await app.close(); // stops the job loop even if an assertion failed
+    }
     expect(existsSync(readyFile)).toBe(false);
     expect(await workerConnections(db, 'bsm-worker:w-inproc')).toBe(0);
   });

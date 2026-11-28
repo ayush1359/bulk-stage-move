@@ -72,14 +72,14 @@ export function httpClient(base: string) {
 
 /**
  * Two workspaces on a migrated scratch database:
- *   A: stages a1, a2, a3      B: stage b1
+ *   A: stages a1, a2, a3      B: stages b1, b2
  * plus a direct SQL client for arranging rows and asserting database state.
  */
 export interface DomainFixture {
   db: ScratchDb;
   sql: Client;
   ws: { a: number; b: number };
-  stage: { a1: number; a2: number; a3: number; b1: number };
+  stage: { a1: number; a2: number; a3: number; b1: number; b2: number };
   addOpportunity(workspace: number, stage: number, name?: string): Promise<number>;
   close(): Promise<void>;
 }
@@ -107,6 +107,7 @@ export async function createDomainFixture(): Promise<DomainFixture> {
       a2: await stage(a, 'A2', 2),
       a3: await stage(a, 'A3', 3),
       b1: await stage(b, 'B1', 1),
+      b2: await stage(b, 'B2', 2),
     },
     addOpportunity: (ws, stageId, name = 'Deal') =>
       one(

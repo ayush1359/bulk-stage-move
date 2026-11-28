@@ -4,11 +4,11 @@ An asynchronous, idempotent and resumable bulk stage move for up to 50,000 oppor
 built on NestJS and PostgreSQL. PostgreSQL is the only coordinator: it holds the data, the job
 queue, the checkpoints and the progress. There is no Redis, Kafka or scheduler.
 
-> **Status: milestone M3 (bulk submission).** The two processes, the database, the migration
-> runner, the domain schema with its constraints, a development seed, the Part 1 API and
-> idempotent bulk submission (`POST /bulk-moves`) are in place. Jobs are accepted with their
-> target set materialized, but nothing executes them yet: worker execution starts in M4, and the
-> progress and items endpoints arrive in M7.
+> **Status: milestone M4 (worker core).** The Part 1 API, idempotent bulk submission
+> (`POST /bulk-moves`) and the worker's core execution are in place: workers claim jobs, move
+> deals in fenced chunk transactions, and complete them. Recovery hardening (retry with backoff,
+> MAX_ATTEMPTS, row mode, yielding on SIGTERM) and fairness (time slices, pacing) arrive in M5–M7,
+> and the progress and items endpoints in M7.
 
 ## Prerequisites
 
@@ -54,7 +54,7 @@ make demo-clean                    # reset, then demo: the from-scratch run
 | Entry point | Role |
 |---|---|
 | `src/main.api.ts` | HTTP API: the Part 1 endpoints below, plus `GET /health` and `GET /health/ready`. Its pool has 5 connections. |
-| `src/main.worker.ts` | Background worker, with no HTTP server. Each replica holds one connection. In M0 it connects, reports ready and idles until it is signalled; the claim loop arrives in M4. |
+| `src/main.worker.ts` | Background worker with no HTTP server: one connection and one job loop per replica (see Worker below). |
 | `src/cli/migrate.ts` | `up` (default) or `status`. |
 | `src/cli/seed.ts` | Deterministic, idempotent development seed. |
 
@@ -145,6 +145,40 @@ added, and deals edited later keep their snapshotted `expected_version` and stag
 | `SUBMISSION_ACQUIRE_TIMEOUT_MS` | 10000 | Longest wait for a free submission connection |
 | `SUBMISSION_STATEMENT_TIMEOUT_MS` | 15000 | `statement_timeout` of the submission transaction (`lock_timeout` is 2s) |
 
+## Worker
+
+Each replica (`docker compose` runs 2) has one connection and one loop. The loop claims a job,
+runs its chunks until the job completes or the lease is lost, and polls every second when idle.
+PostgreSQL is the queue. `NOTIFY bulk_jobs` is sent after each submission as a hint; correctness
+relies only on polling.
+
+- **Claim:** `FOR UPDATE SKIP LOCKED` picks the oldest due queued job whose workspace has nothing
+  running, or a running job whose lease expired (reclaiming it counts as an attempt). It sets a
+  fresh random `lease_token` and a 30s lease. The unique index `bj_one_running_per_ws`
+  guarantees one running job per workspace; a claimer that loses that race claims nothing.
+- **Chunk:** each chunk is one READ COMMITTED transaction (lock timeout 2s, statement timeout 10s):
+  - (a) **Fence:** renew the lease `WHERE lease_token = $token AND status = 'running'`. 0 rows
+    means rollback, having written nothing.
+  - (b) **Fetch:** the next 500 pending items after `cursor_seq`.
+  - (c) **Compare-and-set:** move each deal only if its `version` and `stage_id` still equal the
+    snapshot, so manual edits win.
+  - (d) **Transitions:** one `bulk` transition per moved deal. The number inserted must equal the
+    number moved, or the chunk rolls back.
+  - (e) **Outcomes:** `moved`, or `skipped` with `modified_since_snapshot` or `not_found`. Only
+    `pending` items change.
+  - (f) **Progress:** counters from the rows actually changed, and the cursor.
+  - (g) **Commit.**
+- **Completion:** when no pending item follows the cursor, the job completes only if no item in
+  the whole job is pending. Otherwise the cursor was wrong: it resets to 0 and the scan repeats.
+- **Failure:** a chunk error rolls back the whole chunk and is logged. Until M6 adds retry with
+  backoff, the job is then left to its lease, and any worker reclaims it after expiry.
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `WORKER_CHUNK_SIZE` | 500 | Items per chunk transaction |
+| `WORKER_LEASE_TTL_MS` | 30000 | Lease length, renewed at the start of every chunk |
+| `WORKER_POLL_INTERVAL_MS` | 1000 | Wait between claim attempts when there is no work |
+
 ## Seed
 
 `make seed` (part of `make demo`) loads a small development dataset (`src/seed/dev-dataset.ts`):
@@ -198,7 +232,7 @@ first.
 | `database.spec.ts` | Connectivity, server version, `application_name`, unreachable database |
 | `api.spec.ts` | API boot, `/health`, `/health/ready` (200 when the database is up, 503 when it is down) |
 | `worker.spec.ts` | Worker boot, one held connection, readiness file, clean release on close |
-| `processes.spec.ts` | Real processes: SIGTERM/SIGINT gives exit 0, a signal during boot is handled, bad config or no database gives exit 1 |
+| `processes.spec.ts` | Real processes: SIGTERM/SIGINT gives exit 0, a signal during boot is handled, bad config or no database gives exit 1, and the compiled worker completes a submitted job |
 | `migrations.spec.ts` | Clean-database apply, idempotent re-run, rollback of a failed migration, checksum and ordering guards, concurrent runners, CLI exit codes |
 | `seed.spec.ts` | Development dataset: exact counts, re-run inserts nothing, the same ids on any clean database, no cross-workspace rows; refuses while migrations are pending, atomic, CLI exit codes |
 | `workspace-scope.spec.ts` | The `X-Workspace-Id` guard on all three endpoints (400/404 cases), cross-workspace isolation (404, never 403; nothing written), the error envelope (unknown route, malformed JSON or URL, 413) |
@@ -209,6 +243,10 @@ first.
 | `bulk-canonical.spec.ts` | Canonical JSON and request hash (key order, array order, equivalent timestamps, omitted vs empty filters, determinism), every request validation rule, timestamp parsing, Idempotency-Key rules |
 | `bulk-submission.spec.ts` | T1 (10 concurrent identical submissions, 5 rounds: one job, items present at every response), T2, replays, per-workspace keys, every filter and their AND, zero targets, isolation, snapshot semantics (later edits, in-flight edits), the unique-index wait (lock timeout, holder commits, holder rolls back), statement timeout, item-insert failure, COMMIT rejected, connection lost during COMMIT, submission-pool exhaustion |
 | `bulk-cap.spec.ts` | 50,001 targets: 422 with nothing left behind; then the same key with 50,000 targets: 202 with a dense 1..50,000 sequence |
+| `bulk-idempotency-order.spec.ts` | A replay is decided by key and hash before stage validation |
+| `worker-claim.spec.ts` | Claim fields and attempts, future `available_at`, zero-target jobs never claimed, valid leases not taken, expired-lease reclaim fencing out the old owner, one running job per workspace, the 23505 lost race, T4 (20 concurrent claimers, 10 rounds) |
+| `worker-chunk.spec.ts` | Single- and multi-chunk jobs (500/500/200), per-chunk durability, manual edits win, `not_found`, fencing, lease renewal, all-or-nothing on a mid-chunk failure, T8 (chunk applied twice; a pre-existing transition rolls the chunk back), T9 (invariant query after every chunk, cursor not trusted, completion CHECK) |
+| `worker-loop.spec.ts` | End-to-end through the loop, idle stays healthy, stop finishes the chunk in flight and starts no other, two replicas across workspaces |
 | `stack/stack.stack.ts` | The running stack: migrated, API healthy over the network, 2 workers each holding 1 connection, seeded workspaces served and isolated (read-only), a zero-target submission replayed across runs |
 
 ## Layout
@@ -224,7 +262,7 @@ src/
   opportunities/                Part 1 endpoints: controller, service, SQL repository
   stages/                       stage lookups
   bulk-moves/                   POST /bulk-moves: canonical hash, submission transaction, submission pool
-  worker/                       worker module (idle in M0)
+  worker/                       claim, chunk transaction, job loop, worker module
   migrations/                   migration runner
   seed/                         seed steps and runner
   cli/                          migrate and seed commands

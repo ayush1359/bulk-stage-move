@@ -14,14 +14,15 @@ import { APP_CONFIG, CoreModule, LOGGER, PG_POOL } from '../common/core.module';
 import { type JsonLogger } from '../common/logger';
 import { type AppConfig } from '../config/config';
 import { ping } from '../database/database';
+import { JobWorker } from './job-worker';
 
 /**
- * M0 worker: proves the process boots, holds its database connection and shuts down cleanly.
- * Claiming and chunk execution arrive in M4; until then the worker is deliberately idle.
+ * The worker process: one bounded connection (pool of 1, Section 10) and one job loop. Ready once
+ * the database is reachable; on shutdown the loop finishes its current chunk and stops.
  */
 @Injectable()
 export class WorkerRuntime implements OnApplicationBootstrap, BeforeApplicationShutdown {
-  private idleTimer: NodeJS.Timeout | undefined;
+  private jobWorker: JobWorker | undefined;
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -32,8 +33,17 @@ export class WorkerRuntime implements OnApplicationBootstrap, BeforeApplicationS
   async onApplicationBootstrap(): Promise<void> {
     // Opens the replica's single pooled connection; boot fails if PostgreSQL is unreachable.
     await ping(this.pool);
-    // Keeps the event loop alive while there is no job loop yet (M4 replaces this).
-    this.idleTimer = setInterval(() => undefined, 2 ** 31 - 1);
+    this.jobWorker = new JobWorker(
+      this.pool,
+      {
+        workerId: this.config.instanceId,
+        chunkSize: this.config.worker.chunkSize,
+        leaseTtlMs: this.config.worker.leaseTtlMs,
+        pollIntervalMs: this.config.worker.pollIntervalMs,
+      },
+      this.logger,
+    );
+    this.jobWorker.start();
     if (this.config.worker.readyFile) {
       await writeFile(this.config.worker.readyFile, `${process.pid}\n`);
     }
@@ -41,7 +51,8 @@ export class WorkerRuntime implements OnApplicationBootstrap, BeforeApplicationS
   }
 
   async beforeApplicationShutdown(): Promise<void> {
-    clearInterval(this.idleTimer);
+    // Before the pool closes: no new claim or chunk starts, and an in-flight chunk commits first.
+    await this.jobWorker?.stop();
     if (this.config.worker.readyFile) {
       await rm(this.config.worker.readyFile, { force: true });
     }

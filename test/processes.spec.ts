@@ -2,13 +2,18 @@ import { existsSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runMigrations } from '../src/migrations/runner';
+import { httpClient, startApi } from './api-harness';
+import { submitJob } from './worker-harness';
 import {
   createScratchDb,
   type LogLine,
   type RunningProcess,
   type ScratchDb,
   startProcess,
+  REPO_MIGRATIONS,
   UNREACHABLE_DB_URL,
+  withClient,
 } from './helpers';
 
 /**
@@ -19,6 +24,8 @@ describe('process entry points (dist/main.*.js)', () => {
   let db: ScratchDb;
   beforeAll(async () => {
     db = await createScratchDb();
+    // The worker's job loop needs the schema (it polls bulk_jobs from its first second).
+    await withClient(db.url, (c) => runMigrations(c, REPO_MIGRATIONS));
   });
   afterAll(() => db.drop());
 
@@ -108,6 +115,53 @@ describe('process entry points (dist/main.*.js)', () => {
       expect(proc.logs.map((l) => l.msg)).toEqual(
         expect.arrayContaining(['shutdown started', 'database pool closed', 'shutdown complete']),
       );
+    });
+
+    it('claims and completes a submitted bulk job, then exits 0 on SIGTERM', async () => {
+      const jobId = await withClient(db.url, async (c) => {
+        const ws = Number((await c.query<{ id: string }>("INSERT INTO workspaces (name) VALUES ('P') RETURNING id")).rows[0]?.id);
+        const stage = async (position: number) =>
+          Number(
+            (await c.query<{ id: string }>(
+              "INSERT INTO stages (workspace_id, name, position) VALUES ($1, 'S', $2) RETURNING id",
+              [ws, position],
+            )).rows[0]?.id,
+          );
+        const from = await stage(1);
+        const to = await stage(2);
+        await c.query(
+          `INSERT INTO opportunities (workspace_id, stage_id, owner_id, name, value_cents)
+           SELECT $1, $2, 1, 'deal ' || g, g FROM generate_series(1, 120) g`,
+          [ws, from],
+        );
+        const api = await startApi(db.url);
+        try {
+          return (await submitJob(httpClient(api.base), ws, { destination_stage_id: to, filters: {} })).jobId;
+        } finally {
+          await api.app.close();
+        }
+      });
+
+      const proc = startProcess('main.worker.js', {
+        DATABASE_URL: db.url,
+        INSTANCE_ID: 'worker-e2e',
+        WORKER_CHUNK_SIZE: '50',
+        WORKER_POLL_INTERVAL_MS: '100',
+      });
+      await proc.waitForLog((l) => l.msg === 'job completed' && l.jobId === jobId);
+
+      const status = await withClient(db.url, (c) =>
+        c.query<{ status: string; moved: number; owner: string }>(
+          'SELECT status, moved_count AS moved, lease_owner AS owner FROM bulk_jobs WHERE id = $1',
+          [jobId],
+        ),
+      );
+      expect(status.rows[0]).toEqual({ status: 'completed', moved: 120, owner: 'worker-e2e' });
+      expect(proc.logs.filter((l) => l.msg === 'chunk committed').map((l) => l.moved)).toEqual([50, 50, 20]);
+
+      proc.child.kill('SIGTERM');
+      expect(await proc.exit).toBe(0);
+      expectCleanStructuredLogs(proc, 'worker', 'worker-e2e');
     });
 
     it('stays alive until signalled (no work, no exit)', async () => {
