@@ -7,8 +7,8 @@ import { migrationStatus } from '../migrations/runner';
  * Every step must be idempotent (fixed natural keys + ON CONFLICT DO NOTHING), so seeding twice
  * changes nothing. All steps run in one transaction: the seed is applied entirely or not at all.
  *
- * M0 has no domain tables, so there are no steps yet. M1 adds workspaces and stages; M2 adds
- * opportunities. The 500k benchmark dataset is a separate script (M8).
+ * There are no steps yet: the schema exists (M1), and the development dataset arrives with the
+ * endpoints that use it (M2). The 500k benchmark dataset is a separate script (M8).
  */
 export interface SeedStep {
   name: string;

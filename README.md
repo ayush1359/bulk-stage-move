@@ -4,9 +4,10 @@ An asynchronous, idempotent and resumable bulk stage move for up to 50,000 oppor
 built on NestJS and PostgreSQL. PostgreSQL is the only coordinator: it holds the data, the job
 queue, the checkpoints and the progress. There is no Redis, Kafka or scheduler.
 
-> **Status: milestone M0 (skeleton and one command).** The two processes, the database, the
-> migration runner, the seed pipeline and the test harness are in place. The domain schema
-> (M1), the endpoints (M2–M3) and worker execution (M4 onward) are not implemented yet.
+> **Status: milestone M1 (schema and constraints).** The two processes, the database, the
+> migration runner, the seed pipeline, the test harness and the full domain schema with its
+> constraints are in place. The endpoints (M2–M3) and worker execution (M4 onward) are not
+> implemented yet.
 
 ## Prerequisites
 
@@ -75,8 +76,14 @@ applied forward. The runner (`src/migrations/runner.ts`) works as follows:
 - It rejects an applied file that was later edited (checksum), an applied file that is missing
   from disk, and a pending version older than the newest applied one.
 
-Files must not contain `BEGIN`/`COMMIT`, because the runner owns the transaction. In M0
-`migrations/` is intentionally empty; the domain DDL is M1.
+Files must not contain `BEGIN`/`COMMIT`, because the runner owns the transaction.
+
+`0001_domain_schema.sql` creates the six domain tables of the architecture's Section 3.
+Tenant integrity, idempotency, the lease invariant, one running job per workspace, item
+terminality, progress accounting and one bulk transition per opportunity per job are all
+database constraints. It differs from the Section 3 text in one place (F6): the `skipped`
+branch of `bulk_job_items_reason_check` also requires `reason IS NOT NULL`, because a NULL
+reason would otherwise satisfy the CHECK.
 
 ## Tests
 
@@ -106,6 +113,7 @@ first.
 | `processes.spec.ts` | Real processes: SIGTERM/SIGINT gives exit 0, a signal during boot is handled, bad config or no database gives exit 1 |
 | `migrations.spec.ts` | Clean-database apply, idempotent re-run, rollback of a failed migration, checksum and ordering guards, concurrent runners, CLI exit codes |
 | `seed.spec.ts` | Refuses while migrations are pending, idempotent, atomic, CLI exit codes |
+| `schema.spec.ts` | Every domain constraint, asserted by SQLSTATE and constraint name: tenant FKs, lease, progress, items, transitions. Also the architecture's write sequence is admitted, and the catalog (tables, indexes, FKs, CHECKs) is exact |
 | `stack/stack.stack.ts` | The running stack: migrated, API healthy over the network, 2 workers each holding 1 connection |
 
 ## Layout
@@ -121,6 +129,6 @@ src/
   migrations/                   migration runner
   seed/                         seed steps and runner
   cli/                          migrate and seed commands
-migrations/                     NNNN_name.sql files (empty in M0)
+migrations/                     NNNN_name.sql files (0001: domain schema)
 test/                           Jest suites; test/stack runs against the compose stack
 ```
