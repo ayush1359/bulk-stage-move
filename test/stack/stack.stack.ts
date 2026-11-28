@@ -40,4 +40,35 @@ describe('running stack', () => {
     expect(rows).toHaveLength(expectedWorkers);
     expect(rows.every((r) => r.n === 1)).toBe(true);
   });
+
+  // Read-only: this suite runs on every `make demo`, so it must not change the seeded data.
+  it('serves the seeded workspaces through the Part 1 API, isolated from each other', async () => {
+    const ids = await withClient(adminUrl(), async (c) => {
+      const { rows } = await c.query<{ name: string; ws: number; stage: number }>(
+        `SELECT w.name, w.id::int AS ws, min(s.id)::int AS stage
+           FROM workspaces w JOIN stages s ON s.workspace_id = w.id AND s.position = 1
+          WHERE w.name IN ('Acme Corp', 'Globex') GROUP BY 1, 2`,
+      );
+      return Object.fromEntries(rows.map((r) => [r.name, r]));
+    });
+    const acme = ids['Acme Corp']!;
+    const globex = ids['Globex']!;
+    const list = (stage: number, workspace?: number) =>
+      fetch(`${apiUrl}/stages/${stage}/opportunities?limit=2`, {
+        headers: workspace ? { 'x-workspace-id': String(workspace) } : {},
+      });
+
+    const own = await list(acme.stage, acme.ws);
+    expect(own.status).toBe(200);
+    // Shape only: manual moves in the dev database may change how many deals the stage holds.
+    const page = (await own.json()) as { data: { stage_id: number }[]; next_cursor: number | null };
+    expect(page.data.length).toBeLessThanOrEqual(2);
+    expect(page.data.every((o) => o.stage_id === acme.stage)).toBe(true);
+
+    const foreign = await list(acme.stage, globex.ws);
+    expect(foreign.status).toBe(404);
+    expect(((await foreign.json()) as { error: { code: string } }).error.code).toBe('stage_not_found');
+
+    expect((await list(acme.stage)).status).toBe(400);
+  });
 });

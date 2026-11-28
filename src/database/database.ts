@@ -1,4 +1,4 @@
-import { Client, Pool } from 'pg';
+import { Client, Pool, type PoolClient } from 'pg';
 import { type AppConfig } from '../config/config';
 import { type JsonLogger, serializeError } from '../common/logger';
 
@@ -40,4 +40,42 @@ export async function connectClient(config: AppConfig): Promise<Client> {
   });
   await client.connect();
   return client;
+}
+
+/** Anything that can run a query: the pool (one statement) or a transaction's client. */
+export type Queryable = Pick<Pool, 'query'> | Pick<PoolClient, 'query'>;
+
+/**
+ * Runs `fn` in one READ COMMITTED transaction on a dedicated connection. Commits if `fn`
+ * resolves; rolls back and rethrows if it throws. A connection whose ROLLBACK fails is
+ * discarded instead of being returned to the pool in an unknown state.
+ */
+export async function withTransaction<T>(pool: Pool, fn: (tx: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  let broken: Error | undefined;
+  try {
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK').catch((rollbackErr: unknown) => {
+      broken = rollbackErr instanceof Error ? rollbackErr : new Error(String(rollbackErr));
+    });
+    throw err;
+  } finally {
+    client.release(broken);
+  }
+}
+
+/** True when `err` is a PostgreSQL error with this SQLSTATE (e.g. '55P03' lock_not_available). */
+export function isPgError(err: unknown, sqlstate: string): boolean {
+  return err instanceof Error && (err as { code?: unknown }).code === sqlstate;
+}
+
+/** bigint columns arrive as strings; ids and amounts must fit a JS number exactly. */
+export function toSafeInt(value: string | number): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isSafeInteger(n)) throw new Error(`integer out of safe range: ${String(value)}`);
+  return n;
 }

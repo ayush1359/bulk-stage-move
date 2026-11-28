@@ -1,4 +1,4 @@
-import { Controller, Get, Inject, ServiceUnavailableException } from '@nestjs/common';
+import { Controller, Get, Inject, Res } from '@nestjs/common';
 import { type Pool } from 'pg';
 import { LOGGER, PG_POOL } from '../common/core.module';
 import { type JsonLogger, serializeError } from '../common/logger';
@@ -17,18 +17,21 @@ export class HealthController {
     return { status: 'ok' };
   }
 
-  /** Readiness: the process can reach PostgreSQL. 503 otherwise. */
+  /**
+   * Readiness: the process can reach PostgreSQL; 503 otherwise. The status is set directly rather
+   * than thrown, so this probe body is not rewritten into the API error envelope.
+   */
   @Get('ready')
-  async ready(): Promise<{ status: 'ok'; checks: { database: 'up' } }> {
+  async ready(
+    @Res({ passthrough: true }) res: { status(code: number): unknown },
+  ): Promise<{ status: 'ok' | 'unavailable'; checks: { database: 'up' | 'down' } }> {
     try {
       await ping(this.pool);
       return { status: 'ok', checks: { database: 'up' } };
     } catch (err) {
       this.logger.info('readiness check failed', { err: serializeError(err) }, 'Health');
-      throw new ServiceUnavailableException({
-        status: 'unavailable',
-        checks: { database: 'down' },
-      });
+      res.status(503);
+      return { status: 'unavailable', checks: { database: 'down' } };
     }
   }
 }

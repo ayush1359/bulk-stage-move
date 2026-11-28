@@ -1,18 +1,8 @@
 import { type INestApplication } from '@nestjs/common';
-import { type Server } from 'node:http';
-import { type AddressInfo } from 'node:net';
-import { createApiApp } from '../src/api/api.module';
-import { JsonLogger } from '../src/common/logger';
-import { createScratchDb, type ScratchDb, testConfig, UNREACHABLE_DB_URL } from './helpers';
+import { startApi } from './api-harness';
+import { createScratchDb, type ScratchDb, UNREACHABLE_DB_URL } from './helpers';
 
-async function boot(databaseUrl: string): Promise<{ app: INestApplication; base: string }> {
-  const config = testConfig('api', { DATABASE_URL: databaseUrl, DB_CONNECT_TIMEOUT_MS: '1000' });
-  const app = await createApiApp(config, new JsonLogger('api', 'test', 'fatal'));
-  // Port 0 on loopback: the OS picks a free port, so parallel test files never collide.
-  await app.listen(0, '127.0.0.1');
-  const { port } = (app.getHttpServer() as Server).address() as AddressInfo;
-  return { app, base: `http://127.0.0.1:${port}` };
-}
+const boot = startApi;
 
 describe('API (in-process)', () => {
   let db: ScratchDb;

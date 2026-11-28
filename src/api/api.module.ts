@@ -1,8 +1,10 @@
 import { type DynamicModule, Module, type INestApplication } from '@nestjs/common';
-import { NestFactory } from '@nestjs/core';
+import { APP_FILTER, NestFactory } from '@nestjs/core';
 import { CoreModule } from '../common/core.module';
 import { type JsonLogger } from '../common/logger';
 import { type AppConfig } from '../config/config';
+import { OpportunitiesModule } from '../opportunities/opportunities.module';
+import { ApiExceptionFilter } from './errors';
 import { HealthController } from './health.controller';
 
 @Module({})
@@ -10,8 +12,9 @@ export class ApiModule {
   static register(config: AppConfig, logger: JsonLogger): DynamicModule {
     return {
       module: ApiModule,
-      imports: [CoreModule.register(config, logger)],
+      imports: [CoreModule.register(config, logger), OpportunitiesModule],
       controllers: [HealthController],
+      providers: [{ provide: APP_FILTER, useClass: ApiExceptionFilter }],
     };
   }
 }

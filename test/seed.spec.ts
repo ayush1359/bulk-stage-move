@@ -1,3 +1,4 @@
+import { type Client } from 'pg';
 import { runMigrations } from '../src/migrations/runner';
 import { seed, SeedError, type SeedStep } from '../src/seed/seed';
 import {
@@ -16,13 +17,66 @@ describe('seed', () => {
   });
   afterEach(() => db.drop());
 
-  it('seeds the repository dataset on a migrated database, and re-seeding is a no-op', async () => {
+  it('seeds the development dataset on a clean database, and re-seeding inserts nothing', async () => {
     await withClient(db.url, async (c) => {
       await runMigrations(c, REPO_MIGRATIONS);
       const first = await seed(c, REPO_MIGRATIONS);
       const second = await seed(c, REPO_MIGRATIONS);
-      expect(second.steps.every((s) => s.inserted === 0)).toBe(true);
-      expect(second.steps.map((s) => s.name)).toEqual(first.steps.map((s) => s.name));
+
+      expect(first.steps).toEqual([
+        { name: 'workspaces', inserted: 2 },
+        { name: 'stages', inserted: 10 },
+        { name: 'opportunities', inserted: 32 },
+      ]);
+      expect(second.steps.map((s) => s.inserted)).toEqual([0, 0, 0]);
+      const { rows } = await c.query<{ n: number }>('SELECT count(*)::int AS n FROM opportunities');
+      expect(rows[0]?.n).toBe(32);
+    });
+  });
+
+  it('is deterministic: a clean database always gets the same ids and attributes', async () => {
+    const snapshot = (c: Client) =>
+      c.query<Record<string, unknown>>(`
+        SELECT w.id::int AS ws, w.name AS workspace, s.position, s.id::int AS stage,
+               o.id::int AS opp, o.name, o.owner_id::int AS owner, o.status,
+               o.value_cents::int AS value, o.created_at
+          FROM workspaces w
+          JOIN stages s ON s.workspace_id = w.id
+          LEFT JOIN opportunities o ON o.workspace_id = w.id AND o.stage_id = s.id
+         ORDER BY w.id, s.position, o.id`);
+    const other = await createScratchDb();
+    try {
+      const runs = await Promise.all(
+        [db.url, other.url].map((url) =>
+          withClient(url, async (c) => {
+            await runMigrations(c, REPO_MIGRATIONS);
+            await seed(c, REPO_MIGRATIONS);
+            return (await snapshot(c)).rows;
+          }),
+        ),
+      );
+      expect(runs[0]).toEqual(runs[1]);
+      const workspaces = [...new Set(runs[0]!.map((r) => `${String(r.ws)}:${String(r.workspace)}`))];
+      expect(workspaces).toEqual(['1:Acme Corp', '2:Globex']);
+    } finally {
+      await other.drop();
+    }
+  });
+
+  it('keeps every seeded deal in a stage of its own workspace, with varied owners and statuses', async () => {
+    await withClient(db.url, async (c) => {
+      await runMigrations(c, REPO_MIGRATIONS);
+      await seed(c, REPO_MIGRATIONS);
+      const { rows } = await c.query<{ ws: number; owners: number; statuses: string[]; stages: number }>(`
+        SELECT o.workspace_id::int AS ws, count(DISTINCT o.owner_id)::int AS owners,
+               array_agg(DISTINCT o.status ORDER BY o.status) AS statuses,
+               count(DISTINCT o.stage_id)::int AS stages
+          FROM opportunities o JOIN stages s ON s.id = o.stage_id AND s.workspace_id = o.workspace_id
+         GROUP BY 1 ORDER BY 1`);
+      expect(rows).toEqual([
+        { ws: 1, owners: 4, statuses: ['abandoned', 'lost', 'open', 'won'], stages: 6 },
+        { ws: 2, owners: 2, statuses: ['abandoned', 'lost', 'open', 'won'], stages: 4 },
+      ]);
     });
   });
 

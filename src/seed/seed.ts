@@ -1,14 +1,15 @@
 import { type ClientBase } from 'pg';
 import { migrationStatus } from '../migrations/runner';
+import { DEV_SEED_STEPS } from './dev-dataset';
 
 /**
  * Deterministic development dataset.
  *
- * Every step must be idempotent (fixed natural keys + ON CONFLICT DO NOTHING), so seeding twice
- * changes nothing. All steps run in one transaction: the seed is applied entirely or not at all.
+ * Every step must be idempotent (identify rows by natural keys and insert only what is missing),
+ * so seeding twice changes nothing. All steps run in one transaction: the seed is applied entirely or not at all.
  *
- * There are no steps yet: the schema exists (M1), and the development dataset arrives with the
- * endpoints that use it (M2). The 500k benchmark dataset is a separate script (M8).
+ * The steps are the small development dataset (dev-dataset.ts). The 500k benchmark dataset is a
+ * separate script (M8).
  */
 export interface SeedStep {
   name: string;
@@ -16,7 +17,7 @@ export interface SeedStep {
   run(client: ClientBase): Promise<number>;
 }
 
-export const SEED_STEPS: readonly SeedStep[] = [];
+export const SEED_STEPS: readonly SeedStep[] = DEV_SEED_STEPS;
 
 export interface SeedResult {
   steps: { name: string; inserted: number }[];
