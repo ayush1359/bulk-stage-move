@@ -3,9 +3,9 @@ import { type Queryable, guardCheckedOutClient, toSafeInt } from '../database/da
 import { classifyFailure, isIntegrityViolation, RowConstraintError, type RowStep } from './failures';
 
 /**
- * The chunk transaction (Section 6): the worker's only write path, and the unit of atomicity.
+ * The chunk transaction: the worker's only write path, and the unit of atomicity.
  * One READ COMMITTED transaction proves ownership, moves the next pending items, records their
- * transitions, outcomes and counters, and commits all of it or none of it (I8, I9).
+ * transitions, outcomes and counters, and commits all of it or none of it.
  *
  * Nothing here trusts memory: ownership is re-proven by the lease token, the work list is read
  * from bulk_job_items, and progress is the committed counters.
@@ -49,7 +49,7 @@ export type ChunkResult =
 
 /**
  * `set`: steps (c) and (d) run as one statement each for the whole chunk (the normal path).
- * `row`: the same chunk, one SAVEPOINT per item, after a class 23 error from one row (Section 6).
+ * `row`: the same chunk, one SAVEPOINT per item, after a class 23 error from one row.
  */
 export type ChunkMode = 'set' | 'row';
 
@@ -60,7 +60,7 @@ export interface ChunkSettings {
 }
 
 /**
- * Test seams (Section 13). Each hook is optional and awaited, so a test can pause, throw, or act on
+ * Test seams. Each hook is optional and awaited, so a test can pause, throw, or act on
  * the worker's backend at a precise point. Without hooks the chunk runs exactly as in production.
  */
 export interface ChunkHooks {
@@ -127,7 +127,7 @@ async function currentBackendPid(tx: Queryable): Promise<number> {
 
 /**
  * (a) Proves ownership and renews the lease. The UPDATE also locks the job row until COMMIT, so
- * no other session can change this job's state while the chunk runs (I11).
+ * no other session can change this job's state while the chunk runs.
  */
 async function fenceAndRenew(tx: Queryable, lease: Lease, leaseTtlMs: number): Promise<FencedJob | null> {
   const { rows } = await tx.query<{ workspace_id: string; dest_stage_id: string; cursor_seq: number }>(
@@ -192,7 +192,7 @@ export async function applyChunk(tx: Queryable, job: FencedJob, items: PendingIt
 }
 
 /**
- * Row mode (Section 6): the chunk again, after its set-based attempt rolled back on a class 23
+ * Row mode: the chunk again, after its set-based attempt rolled back on a class 23
  * error from one row. Each item's CAS and transition run under their own SAVEPOINT. An item whose
  * write raises a row error is rolled back to its savepoint, so neither its move nor its transition
  * survives, and it becomes failed with reason = SQLSTATE. Every other item gets its normal outcome.
@@ -267,8 +267,8 @@ function assertMovesRecorded(job: FencedJob, moved: number, recorded: number): v
 }
 
 /**
- * (c) Compare-and-set: a deal moves only if its version AND stage still equal the snapshot (I6).
- * Any write since the snapshot bumped the version, so that deal drops out: manual edits win (I7).
+ * (c) Compare-and-set: a deal moves only if its version AND stage still equal the snapshot.
+ * Any write since the snapshot bumped the version, so that deal drops out: manual edits win.
  * If a user transaction holds a row, READ COMMITTED waits (up to lock_timeout) and re-checks the
  * WHERE clause against the committed new version, which then no longer matches.
  */
@@ -295,7 +295,7 @@ async function moveMatchingOpportunities(tx: Queryable, job: FencedJob, items: P
 
 /**
  * (d) One bulk transition per moved deal, from its snapshot stage. st_bulk_once makes a second
- * transition for the same (job, deal) impossible (I10); the caller treats a conflict as an error.
+ * transition for the same (job, deal) impossible; the caller treats a conflict as an error.
  */
 async function insertBulkTransitions(
   tx: Queryable,
@@ -317,9 +317,9 @@ async function insertBulkTransitions(
 }
 
 /**
- * (e) Each pending item gets exactly one terminal outcome (I5): moved, or skipped because its deal
+ * (e) Each pending item gets exactly one terminal outcome: moved, or skipped because its deal
  * changed since the snapshot or no longer exists. `status = 'pending'` makes the write one-way, and
- * the counts come from the rows actually changed, never from the number fetched (I12).
+ * the counts come from the rows actually changed, never from the number fetched.
  */
 async function recordItemOutcomes(
   tx: Queryable,
@@ -365,9 +365,9 @@ async function recordFailedItems(
 }
 
 /**
- * (f) Counters and cursor, in the same transaction as the outcomes they count (I12, I13).
+ * (f) Counters and cursor, in the same transaction as the outcomes they count.
  * A committed chunk also clears last_error: from here on last_error describes only the failure
- * behind a pending job-level retry (health `retrying`, Section 9), and the reduced chunk size it
+ * behind a pending job-level retry (health `retrying`), and the reduced chunk size it
  * carries lasts until the first chunk commits; the slice after that runs at the configured size.
  */
 async function recordProgress(
@@ -392,8 +392,8 @@ async function recordProgress(
 
 /**
  * No pending item after the cursor. Completion is decided by a full check over every item, never
- * by the cursor (I14). If pending items remain, the cursor was wrong: reset it and rescan. A wrong
- * cursor costs a rescan, never a skipped item (D7).
+ * by the cursor. If pending items remain, the cursor was wrong: reset it and rescan. A wrong
+ * cursor costs a rescan, never a skipped item.
  */
 async function completeOrRescan(tx: Queryable, job: FencedJob): Promise<ChunkResult> {
   const completed = await tx.query(

@@ -39,10 +39,10 @@ export class OpportunitiesService {
   }
 
   /**
-   * The manual move transaction (Section 8). The row lock makes the read of stage and version
+   * The manual move transaction. The row lock makes the read of stage and version
    * and the write one atomic step; the version bump is what makes a concurrent bulk job skip
-   * this deal ("manual edits win", I7). Waiting for a lock held by a bulk chunk is bounded by
-   * lock_timeout (Section 10); on expiry nothing was written and the client gets 503 busy_retry.
+   * this deal ("manual edits win"). Waiting for a lock held by a bulk chunk is bounded by
+   * lock_timeout (2 s); on expiry nothing was written and the client gets 503 busy_retry.
    */
   async move(workspaceId: number, opportunityId: number, toStageId: number): Promise<MoveResult> {
     try {

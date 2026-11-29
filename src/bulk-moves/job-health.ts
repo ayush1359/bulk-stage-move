@@ -1,5 +1,5 @@
 /**
- * Job health (Section 9): derived at read time from committed columns, never stored, so it cannot
+ * Job health: derived at read time from committed columns, never stored, so it cannot
  * drift from the job's real state. Rules, in evaluation order (the first match wins):
  *
  *   1. completed / failed  the terminal status itself
@@ -13,14 +13,15 @@
  *   5. retrying            queued with last_error set: a job-level retry is pending
  *   6. waiting             queued otherwise; blocked_by_job_id names the running job, if any
  *
- * Two points are not spelled out in Section 9 and were resolved with the owner (M7):
- * - The blocker exception in rule 3. Read literally, a job queued behind a long healthy job of its
- *   own workspace became stuck after 5 min, although nothing is wrong. A job that waits for a
- *   global worker (no blocker) still becomes stuck, which is how "no workers running" shows.
- * - Rule 4 covers every running job with a live lease. Section 9 says "now() − last_progress_at
- *   < 60s", which matched nothing for a job just claimed (last_progress_at NULL, or left over from
- *   an earlier slice). A live lease means a worker renewed it within the TTL, so it is working;
- *   rule 3 still catches a running job that commits nothing for 5 min.
+ * Two rules deserve a reason:
+ * - The blocker exception in rule 3. Without it, a job queued behind a long healthy job of its own
+ *   workspace would become stuck after 5 min, although nothing is wrong. A job that waits for a
+ *   global worker (no blocker) still becomes stuck, which is how "no workers running" shows; so
+ *   does a job that waits behind a long global queue (a documented limitation, DESIGN.md).
+ * - Rule 4 covers every running job with a live lease, not only one with recent progress: a job
+ *   just claimed has no progress yet (last_progress_at NULL, or left over from an earlier slice).
+ *   A live lease means a worker renewed it within the TTL, so it is working; rule 3 still catches
+ *   a running job that commits nothing for 5 min.
  *
  * last_error is cleared by every committed chunk (worker chunk step (f)), so rule 5 means exactly
  * "the last thing that happened was a failure": a job that progressed and then yielded is waiting.
@@ -29,7 +30,7 @@
 export type JobStatus = 'queued' | 'running' | 'completed' | 'failed';
 export type Health = 'completed' | 'failed' | 'stalled' | 'stuck' | 'progressing' | 'retrying' | 'waiting';
 
-/** No progress for this long, outside the terminal states, needs a human (Section 9). */
+/** No progress for this long, outside the terminal states, needs a human. */
 export const STUCK_AFTER_MS = 5 * 60_000;
 
 export interface HealthInput {

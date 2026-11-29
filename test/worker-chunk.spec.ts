@@ -16,7 +16,7 @@ import {
 const SETTINGS: ChunkSettings = { chunkSize: 500, leaseTtlMs: 30_000 };
 
 /**
- * The chunk transaction (Section 6) against real PostgreSQL: CAS moves, bulk transitions, item
+ * The chunk transaction against real PostgreSQL: CAS moves, bulk transitions, item
  * outcomes, counters and cursor commit together; ownership is fenced; completion is a full check.
  */
 describe('chunk transaction', () => {
@@ -170,7 +170,7 @@ describe('chunk transaction', () => {
     expect(await invariants(fx.sql, jobId)).toEqual(ALL_TRUE);
   });
 
-  it('writes nothing when the lease was taken over or the job is no longer running (fence, I11)', async () => {
+  it('writes nothing when the lease was taken over or the job is no longer running (fence)', async () => {
     const { jobId, deals: ids } = await jobWithDeals(5);
     const lease = await claimOnly(jobId);
     const before = await deals(ids);
@@ -248,7 +248,7 @@ describe('chunk transaction', () => {
     });
 
     it('a pre-existing bulk transition for a pending deal rolls the whole chunk back (inserted != moved)', async () => {
-      // Resolved conflict (Section 6 vs. T8 wording): the assertion stands. Such a row cannot arise
+      // Deliberate: the moved == inserted assertion stands. Such a row cannot arise
       // legitimately, so the chunk refuses to commit rather than absorb it.
       const { jobId, source, deals: ids } = await jobWithDeals(4);
       const lease = await claimOnly(jobId);

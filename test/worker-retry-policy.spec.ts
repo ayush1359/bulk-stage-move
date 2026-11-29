@@ -15,7 +15,7 @@ function pgError(code: string, constraint?: string): Error {
 }
 
 /**
- * The policy as data (Section 6). The PostgreSQL behaviour behind each row is proven against a real
+ * The policy as data (src/worker/failures.ts). The PostgreSQL behaviour behind each row is proven against a real
  * database in worker-recovery.spec.ts; these tests pin the table and the arithmetic exactly.
  */
 describe('failure classification', () => {

@@ -2,8 +2,8 @@ import { type Queryable } from '../database/database';
 import { type Lease } from './chunk';
 
 /**
- * The writes that end a lease without completing the job (Section 6). Each one is guarded by the
- * lease token and `status = 'running'`, like every job-state write (I11): it changes the job only
+ * The writes that end a lease without completing the job. Each one is guarded by the
+ * lease token and `status = 'running'`, like every job-state write: it changes the job only
  * if this worker still owns it, and returns false when it does not, so a stale worker can never
  * requeue, fail or yield a job that another worker now owns. Each runs after the chunk transaction
  * has rolled back or committed, never inside it.

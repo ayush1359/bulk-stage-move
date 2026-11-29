@@ -119,7 +119,7 @@ export interface JobItem {
 
 /**
  * One keyset page of a job's items, in seq order: a range scan of the (job_id, seq) primary key
- * starting after `afterSeq` (Section 11), never OFFSET. A status filter is applied during that same
+ * starting after `afterSeq`, never OFFSET. A status filter is applied during that same
  * scan. The caller has already checked that the job belongs to the workspace.
  */
 export async function listJobItems(

@@ -16,7 +16,7 @@ export function workerPool(databaseUrl: string, instanceId: string): Pool {
   );
 }
 
-/** Submits through the real API (M3), so jobs and items are materialized as in production. */
+/** Submits through the real API, so jobs and items are materialized as in production. */
 export async function submitJob(
   request: ReturnType<typeof httpClient>,
   workspace: number,
@@ -59,8 +59,8 @@ export async function runToCompletion(
 }
 
 /**
- * The invariant query of Section 13 (every column must be true), plus the explicit accounting
- * identity total = moved + skipped + failed + pending (I13), with pending counted from the items.
+ * The invariant query (every column must be true), plus the explicit accounting
+ * identity total = moved + skipped + failed + pending, with pending counted from the items.
  */
 export async function invariants(sql: Client, jobId: number): Promise<Record<string, boolean>> {
   const { rows } = await sql.query<Record<string, boolean>>(
@@ -162,7 +162,7 @@ export function recordingLogger(
   return { logger, lines };
 }
 
-/** The log lines that end a worker's hold on a job (Section 6). */
+/** The log lines that end a worker's hold on a job. */
 const END_OF_SLICE = new Set([
   'job completed',
   'job retry scheduled',

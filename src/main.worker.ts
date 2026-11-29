@@ -3,7 +3,7 @@ import { bootConfig, fallbackLogger } from './common/boot';
 import { exitOnBootFailure, ShutdownController } from './common/lifecycle';
 import { createWorkerApp } from './worker/worker.module';
 
-/** Worker process: no HTTP server. One job loop per replica (from M4). */
+/** Worker process: no HTTP server. One job loop per replica. */
 async function main(): Promise<void> {
   const { config, logger } = bootConfig('worker');
   const shutdown = new ShutdownController(logger, config.shutdownTimeoutMs);

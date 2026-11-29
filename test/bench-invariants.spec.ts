@@ -6,7 +6,7 @@ import { distEntry, ROOT } from './helpers';
 import { jobWithDeals, runSlice } from './worker-harness';
 
 /**
- * The benchmark's invariant checker (M8) must pass on a correct job and catch each kind of
+ * The benchmark's invariant checker must pass on a correct job and catch each kind of
  * corruption. Every tamper runs in a transaction that is rolled back, except the CLI test, which
  * corrupts a copy of the database and checks the exit code.
  */

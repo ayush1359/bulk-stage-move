@@ -10,7 +10,7 @@ import { BulkMovesService, SUBMISSION_POOL } from './bulk-moves.service';
 import { JobProgressService } from './job-progress.service';
 
 /**
- * Bulk submission with its own bounded pool (Section 10: API submission pool = 2). A burst of
+ * Bulk submission with its own bounded pool (2 connections by default). A burst of
  * submissions queues here, each wait bounded by SUBMISSION_ACQUIRE_TIMEOUT_MS, instead of taking
  * the interactive pool's connections.
  */

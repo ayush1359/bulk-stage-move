@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 /**
- * Canonical form of a bulk-move request, hashed into bulk_jobs.request_hash (Section 4):
+ * Canonical form of a bulk-move request, hashed into bulk_jobs.request_hash:
  * object keys sorted, set-valued arrays sorted and de-duplicated, timestamps already normalized
  * to UTC by the parser, the destination included, absent filters omitted. Two requests that mean
  * the same thing serialize to the same bytes; any difference in meaning changes the bytes.

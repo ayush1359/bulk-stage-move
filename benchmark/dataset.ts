@@ -1,7 +1,7 @@
 import { type Client } from 'pg';
 
 /**
- * The benchmark dataset (Section 14): generated entirely inside PostgreSQL from a fixed seed, so
+ * The benchmark dataset: generated entirely inside PostgreSQL from a fixed seed, so
  * the same seed always produces byte-identical rows, ids included, with nothing held in Node.
  *
  * - W1: 500,000 opportunities over 12 stages, skewed from 30% in stage 1 down to 1% in stage 12;

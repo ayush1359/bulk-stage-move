@@ -5,7 +5,7 @@ import { PG_POOL } from '../common/core.module';
 import { deriveHealth, type Health, type JobStatus } from './job-health';
 import { findJobProgress, type ItemStatus, type JobItem, type JobProgressRow, jobExists, listJobItems } from './job-progress.repository';
 
-/** GET /bulk-moves/:job_id (Section 4). Every value comes from committed rows. */
+/** GET /bulk-moves/:job_id. Every value comes from committed rows. */
 export interface ProgressResponse {
   job_id: number;
   status: JobStatus;
@@ -39,7 +39,7 @@ export interface ItemsPage {
 }
 
 /**
- * Job progress and item inspection. Runs on the interactive pool (Section 10): short reads that
+ * Job progress and item inspection. Runs on the interactive pool: short reads that
  * never queue behind submissions (their own pool) or worker transactions (their own processes).
  */
 @Injectable()
@@ -108,7 +108,7 @@ function publicError(error: Record<string, unknown>): ProgressResponse['last_err
   return { code: error.code ?? null, category: error.category ?? null, message: error.message ?? null };
 }
 
-/** (moved + skipped + failed) / (last_progress_at − started_at), Section 4. */
+/** (moved + skipped + failed) / (last_progress_at − started_at). */
 function ratePerSec(processed: number, startedAt: Date | null, lastProgressAt: Date | null): number | null {
   if (!startedAt || !lastProgressAt || processed === 0) return null;
   const seconds = (lastProgressAt.getTime() - startedAt.getTime()) / 1000;

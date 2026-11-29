@@ -1,5 +1,5 @@
 /**
- * Failure classification for the chunk transaction (Section 6). This is the only place that maps
+ * Failure classification for the chunk transaction. This is the only place that maps
  * an error to a recovery policy, so the whole policy can be read in one table:
  *
  *   SQLSTATE / condition                          action
@@ -34,7 +34,7 @@ export interface Failure {
   constraint: string | null;
 }
 
-/** The chunk steps whose class 23 errors can be attributed to a single item (Section 6). */
+/** The chunk steps whose class 23 errors can be attributed to a single item. */
 export type RowStep = 'cas' | 'transitions';
 
 /**

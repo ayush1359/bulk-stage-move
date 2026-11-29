@@ -9,8 +9,8 @@ import { LOGGER } from '../common/core.module';
 import { type JsonLogger, serializeError } from '../common/logger';
 
 /**
- * An expected API failure. Rendered by ApiExceptionFilter as the architecture's error envelope:
- * { "error": { "code": "...", "message": "...", "details": {} } } (Section 4).
+ * An expected API failure. Rendered by ApiExceptionFilter as the API error envelope:
+ * { "error": { "code": "...", "message": "...", "details": {} } }.
  */
 export class ApiError extends Error {
   constructor(

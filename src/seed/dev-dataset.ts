@@ -3,7 +3,7 @@ import { type SeedStep } from './seed';
 
 /**
  * Small development dataset: two workspaces with their own pipelines and a few deals each, enough
- * to exercise all Part 1 endpoints and workspace isolation by hand. Not the benchmark (M8).
+ * to exercise all Part 1 endpoints and workspace isolation by hand. Not the benchmark dataset (benchmark/dataset.ts).
  *
  * Rows are identified by stable natural keys, never by forced ids: workspace name, stage
  * (workspace, position), opportunity (workspace, name). Each step inserts only what is missing,

@@ -5,11 +5,11 @@ import { type RunningProcess, startProcess } from './helpers';
 import { ALL_TRUE, invariants, jobWithDeals, makeDue, parkActiveJobs } from './worker-harness';
 
 /**
- * M6 with real worker processes (dist/main.worker.js): a real SIGKILL (T6), a real SIGTERM, and a
+ * Recovery with real worker processes (dist/main.worker.js): a real SIGKILL (T6), a real SIGTERM, and a
  * real restart. A test session holding a row lock is what pins a worker inside a chunk transaction
  * at a known point: PostgreSQL itself shows the worker's backend waiting on that lock.
  */
-describe('worker processes: kill, yield and restart (M6)', () => {
+describe('worker processes: kill, yield and restart', () => {
   let fx: DomainFixture;
   let app: INestApplication;
   let request: ReturnType<typeof httpClient>;
@@ -99,7 +99,7 @@ describe('worker processes: kill, yield and restart (M6)', () => {
 
   const byMsg = (msg: string, jobId: number) => (l: Record<string, unknown>) => l.msg === msg && l.jobId === jobId;
 
-  it('T6: SIGKILL mid-chunk after 3,000 of 5,000 moves; a new worker resumes with attempts = 1 (R2, I5, I14)', async () => {
+  it('T6: SIGKILL mid-chunk after 3,000 of 5,000 moves; a new worker resumes with attempts = 1', async () => {
     const { jobId, deals } = await jobWithDeals(fx, request, 5_000);
     // Chunk 31 (seqs 3001-3100) starts with this deal: the worker commits 30 chunks, then waits here.
     const holder = await holdRow(deals[3_000]!);

@@ -15,11 +15,11 @@ export interface ClaimedJob {
 }
 
 const UNIQUE_VIOLATION = '23505';
-/** The per-workspace cap: at most one running job per workspace (I15). */
+/** The per-workspace cap: at most one running job per workspace. */
 const ONE_RUNNING_PER_WORKSPACE = 'bj_one_running_per_ws';
 
 /**
- * Claims one job (Section 6): the oldest due queued job whose workspace has nothing running, or a
+ * Claims one job: the oldest due queued job whose workspace has nothing running, or a
  * running job whose lease expired (crash recovery). FOR UPDATE SKIP LOCKED lets concurrent
  * claimers pass over each other's rows instead of waiting. Each claim gets a fresh random token.
  *

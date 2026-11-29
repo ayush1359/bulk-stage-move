@@ -147,7 +147,7 @@ describe('worker loop', () => {
     const afterStop = await job(jobId);
     await new Promise((r) => setTimeout(r, 300));
     expect(await job(jobId)).toEqual(afterStop); // nothing runs after stop() resolved
-    // Yielded (Section 6): queued and claimable at once, lease cleared, not counted as an attempt.
+    // Yielded: queued and claimable at once, lease cleared, not counted as an attempt.
     expect(afterStop).toMatchObject({
       status: 'queued',
       lease_token: null,

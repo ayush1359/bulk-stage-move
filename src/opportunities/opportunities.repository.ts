@@ -86,7 +86,7 @@ export async function insertOpportunity(
   return rows[0] ? toOpportunity(rows[0]) : null;
 }
 
-/** Reads and row-locks the opportunity until the transaction ends (manual move, Section 8). */
+/** Reads and row-locks the opportunity until the transaction ends (the manual move). */
 export async function lockOpportunity(
   db: Queryable,
   workspaceId: number,
@@ -99,7 +99,7 @@ export async function lockOpportunity(
   return rows[0] ? toOpportunity(rows[0]) : null;
 }
 
-/** Every opportunity write bumps version (I7). The caller holds the row lock. */
+/** Every opportunity write bumps version, which is how a bulk job sees the edit. The caller holds the row lock. */
 export async function updateOpportunityStage(
   db: Queryable,
   workspaceId: number,

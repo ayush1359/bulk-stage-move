@@ -10,7 +10,7 @@ import {
 import { Errors } from '../api/errors';
 import { type NewOpportunity, OPPORTUNITY_STATUSES, type OpportunityStatus } from './opportunities.repository';
 
-/** Request parsing for the Part 1 endpoints (Section 4). Limits mirror the schema's CHECKs. */
+/** Request parsing for the Part 1 endpoints. Limits mirror the schema's CHECKs. */
 
 const NAME_MAX = 200;
 export const PAGE_LIMIT = { default: 50, min: 1, max: 200 } as const;

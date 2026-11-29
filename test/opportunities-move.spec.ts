@@ -2,7 +2,7 @@ import { type INestApplication } from '@nestjs/common';
 import { Client } from 'pg';
 import { createDomainFixture, type DomainFixture, httpClient, startApi } from './api-harness';
 
-/** The manual move transaction (Section 8): lock, version bump, one manual transition, atomically. */
+/** The manual move transaction: lock, version bump, one manual transition, atomically. */
 describe('POST /opportunities/:id/move', () => {
   let fx: DomainFixture;
   let app: INestApplication;
@@ -164,7 +164,7 @@ describe('POST /opportunities/:id/move', () => {
     const holder = new Client({ connectionString: fx.db.url });
     await holder.connect();
     try {
-      // Stands in for a bulk chunk holding the row (Section 8, "the chunk is in flight").
+      // Stands in for a bulk chunk holding the row (a chunk in flight).
       await holder.query('BEGIN');
       await holder.query('SELECT 1 FROM opportunities WHERE workspace_id = $1 AND id = $2 FOR UPDATE', [fx.ws.a, id]);
 

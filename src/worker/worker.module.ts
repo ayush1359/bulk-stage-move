@@ -17,7 +17,7 @@ import { ping } from '../database/database';
 import { JobWorker } from './job-worker';
 
 /**
- * The worker process: one bounded connection (pool of 1, Section 10) and one job loop. Ready once
+ * The worker process: one bounded connection (pool of 1) and one job loop. Ready once
  * the database is reachable; on shutdown the loop finishes its current chunk and stops.
  */
 @Injectable()

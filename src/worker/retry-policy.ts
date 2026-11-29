@@ -1,7 +1,7 @@
 import { TIMEOUT_CODES } from './failures';
 
 /**
- * The numbers of the retry policy (Section 6). Pure functions, so every boundary is unit-tested.
+ * The numbers of the retry policy. Pure functions, so every boundary is unit-tested.
  *
  * Attempt accounting. `attempts` counts interruptions that cost a run: a reclaim after lease
  * expiry and a job-level retry each add 1. A first claim, an in-process transaction retry and a

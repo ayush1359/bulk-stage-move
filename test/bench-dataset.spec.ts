@@ -14,7 +14,7 @@ import { runMigrations } from '../src/migrations/runner';
 import { adminUrl, createScratchDb, REPO_MIGRATIONS, type ScratchDb, withClient } from './helpers';
 
 /**
- * The benchmark dataset generator (M8) with W1 at 20,000 rows (W2–W6 at full size), through the
+ * The benchmark dataset generator with W1 at 20,000 rows (W2–W6 at full size), through the
  * same code path as the 500k seed:
  * deterministic, shaped as specified, interleaved, and confined to its workspaces.
  */

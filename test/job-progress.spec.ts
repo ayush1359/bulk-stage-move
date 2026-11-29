@@ -52,7 +52,7 @@ const PROGRESS_KEYS = [
 ].sort();
 
 /**
- * M7: GET /bulk-moves/:job_id (progress + derived health) and GET /bulk-moves/:job_id/items,
+ * GET /bulk-moves/:job_id (progress + derived health) and GET /bulk-moves/:job_id/items,
  * through the real API against a real PostgreSQL. Every response is checked against the
  * committed rows it must come from.
  */
@@ -319,7 +319,7 @@ describe('job progress, health and items (API)', () => {
   });
 
   // ---------------------------------------------------------------------------------------------
-  describe('health from real rows (Section 9 precedence)', () => {
+  describe('health from real rows (rule precedence)', () => {
     it('waiting behind the running job of its workspace names it; another workspace’s job does not block', async () => {
       const first = await jobWithDeals(fx, request, 4);
       const second = await jobWithDeals(fx, request, 4);

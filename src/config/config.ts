@@ -15,24 +15,24 @@ export interface AppConfig {
   shutdownTimeoutMs: number;
   database: {
     url: string;
-    /** Pool size for this process (API interactive pool = 5, worker = 1; Section 10). */
+    /** Pool size for this process (API interactive pool = 5, worker = 1). */
     poolMax: number;
     connectTimeoutMs: number;
   };
   api: { host: string; port: number };
-  /** API submission pool (Section 10): a bulkhead so bulk submissions never use interactive connections. */
+  /** API submission pool: a bulkhead so bulk submissions never use interactive connections. */
   submission: { poolMax: number; acquireTimeoutMs: number; statementTimeoutMs: number };
   worker: {
     readyFile: string | null;
-    /** Items per chunk transaction (Section 6: 500). */
+    /** Items per chunk transaction (default 500). */
     chunkSize: number;
-    /** Lease length; renewed at the start of every chunk (Section 6: 30s). */
+    /** Lease length; renewed at the start of every chunk (default 30s). */
     leaseTtlMs: number;
-    /** Pause between claim attempts when no job is available (Section 6: 1s). */
+    /** Pause between claim attempts when no job is available (default 1s). */
     pollIntervalMs: number;
-    /** A worker yields its job after holding it this long (Section 6/10: 20s). */
+    /** A worker yields its job after holding it this long (default 20s). */
     timeSliceMs: number;
-    /** Items per second per job (Section 6/10: 2,000, an initial assumption). */
+    /** Items per second per job (default 2,000; see BENCHMARKS.md B5/B6). */
     pacingRowsPerSec: number;
   };
   migrationsDir: string;
@@ -105,10 +105,10 @@ export function loadConfig(role: ProcessRole, env: Env = process.env): AppConfig
       poolMax: int('API_SUBMISSION_POOL_MAX', 2, 1, 20),
       // Bounded wait for a free submission connection; past it the request gets 503.
       acquireTimeoutMs: int('SUBMISSION_ACQUIRE_TIMEOUT_MS', 10_000, 100, 120_000),
-      // statement_timeout for the submission transaction (Section 5: 15s, tuned by benchmark).
+      // statement_timeout for the submission transaction (default 15s).
       statementTimeoutMs: int('SUBMISSION_STATEMENT_TIMEOUT_MS', 15_000, 100, 600_000),
     },
-    // Initial values from Section 6, tuned later by benchmark; tests shrink them (Section 13).
+    // Defaults for production; tests shrink them to keep runs fast.
     worker: {
       readyFile: env.WORKER_READY_FILE || null,
       chunkSize: int('WORKER_CHUNK_SIZE', 500, 1, 5_000),

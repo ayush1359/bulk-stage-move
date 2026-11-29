@@ -13,9 +13,9 @@ function job(overrides: Partial<HealthInput>): HealthInput {
 const running = (overrides: Partial<HealthInput> = {}) => job({ status: 'running', leaseExpiresAt: ahead(20 * SEC), ...overrides });
 const healthyBlocker: Blocker = { createdAt: ago(30 * MIN), lastProgressAt: ago(2 * SEC), leaseExpiresAt: ahead(25 * SEC) };
 
-/** Section 9 health, every state and every precedence edge, against a fixed database clock. */
+/** Job health, every state and every precedence edge, against a fixed database clock. */
 describe('deriveHealth', () => {
-  it('STUCK_AFTER_MS is the architecture’s 5 minutes', () => {
+  it('STUCK_AFTER_MS is 5 minutes', () => {
     expect(STUCK_AFTER_MS).toBe(300_000);
   });
 
@@ -34,7 +34,7 @@ describe('deriveHealth', () => {
       expect(deriveHealth(running({ createdAt: ago(5 * SEC) }), NOW)).toBe('progressing');
     });
 
-    it('progressing: live lease, last progress 60s–5min ago (the Section 9 gap)', () => {
+    it('progressing: live lease, last progress 60s–5min ago (no recent progress, but a live lease)', () => {
       expect(deriveHealth(running({ lastProgressAt: ago(2 * MIN) }), NOW)).toBe('progressing');
     });
 

@@ -2,7 +2,7 @@ import { type Client } from 'pg';
 import { BENCH_DB, connect, urlFor } from './bench-db';
 
 /**
- * The correctness proof run after every benchmark (Section 13 invariant query, Section 14 B8).
+ * The correctness proof run after every benchmark run (BENCHMARKS.md, "Correctness after every run").
  * Every check is a query for rows that must not exist; any row is a violation. The checks read
  * only committed data and cover every job in the database unless `jobIds` narrows them.
  */
@@ -14,7 +14,7 @@ interface Check {
 
 const CHECKS: Check[] = [
   {
-    // Section 13: counters equal item outcomes, completed means nothing pending, one transition
+    // Counters equal item outcomes, completed means nothing pending, one transition
     // per move, transitions match items; plus total = moved + skipped + failed + pending.
     name: 'job counters match item outcomes and transitions',
     sql: `SELECT j.id AS job_id, q.*

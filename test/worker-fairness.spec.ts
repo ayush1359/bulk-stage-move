@@ -18,7 +18,7 @@ import {
 } from './worker-harness';
 
 /**
- * M7 (Section 10): time slices, pacing, round-robin across workspaces (T11), and the isolation of
+ * Time slices, pacing, round-robin across workspaces (T11), and the isolation of
  * interactive traffic from bulk work (T12 smoke). Workers run in-process, each with its own
  * one-connection pool exactly like a replica; time is read from the database where it matters.
  */
@@ -325,7 +325,7 @@ describe('worker fairness and isolation', () => {
   });
 
   // ---------------------------------------------------------------------------------------------
-  describe('isolation of interactive traffic (Section 10)', () => {
+  describe('isolation of interactive traffic', () => {
     it('T12 smoke: interactive p99 stays low while a worker processes a bulk job and the submission pool is saturated', async () => {
       const { jobId } = await jobWithDeals(fx, request, 3_000);
       const bystander = await fx.addOpportunity(fx.ws.a, fx.stage.a1, 'bystander');

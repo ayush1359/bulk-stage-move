@@ -2,7 +2,7 @@ import { type INestApplication } from '@nestjs/common';
 import { createDomainFixture, type DomainFixture, httpClient, startApi } from './api-harness';
 
 /**
- * The 50,000-target cap (I4, D4): the bounded INSERT ... SELECT ... LIMIT 50001 itself detects
+ * The 50,000-target cap: the bounded INSERT ... SELECT ... LIMIT 50001 itself detects
  * overflow. 50,001 rolls back the job and every item and leaves the key unused; exactly
  * 50,000 is accepted with a dense 1..50,000 sequence.
  */

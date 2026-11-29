@@ -6,7 +6,7 @@ import { loadIds } from './dataset';
 import { percentile } from './measure';
 import { NETWORK, ROOT, run } from './stack';
 
-/** k6 2.4.0, pinned by digest (Section 14 names k6's constant-arrival-rate executor). */
+/** k6 2.4.0, pinned by digest; the workload uses its constant-arrival-rate executor. */
 export const K6_IMAGE = 'grafana/k6@sha256:3d8e5c7f1d53ec59408c2ffbd9943602a0985ffcbd4a2430ec00f3ffca89796e';
 
 export interface LoadTarget {
@@ -125,7 +125,7 @@ export interface WindowStats {
 
 /**
  * Latency and errors of one workspace's requests completed within [from, to]: the window in
- * which bulk work was actually running (Section 14), not the whole load run.
+ * which bulk work was actually running, not the whole load run.
  */
 export function windowStats(points: LoadPoint[], label: string, from: number, to: number): WindowStats {
   const inside = points.filter((p) => p.at >= from && p.at <= to);

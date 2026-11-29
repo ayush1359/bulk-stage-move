@@ -65,7 +65,7 @@ check: ## Type-check and lint on the host (needs Node 24 and `npm ci`)
 	npm run typecheck
 	npm run lint
 
-# --- Benchmarks (M8; see BENCHMARKS.md) --------------------------------------------------------
+# --- Benchmarks (see BENCHMARKS.md) --------------------------------------------------------------
 # A separate compose project (own PostgreSQL volume, ports 5434/3001), so benchmarks never touch
 # the development database. The harness runs on the host (Node 24, `npm ci`) because it drives
 # docker (scaling, SIGKILL/SIGTERM of workers) and runs k6 in a container on the bench network.

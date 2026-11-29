@@ -17,13 +17,13 @@ export interface WorkerSettings extends Omit<ChunkSettings, 'mode'> {
   workerId: string;
   pollIntervalMs: number;
   /**
-   * Fairness (Section 10). After this long holding a job, the worker yields it (queued at now())
+   * Fairness. After this long holding a job, the worker yields it (queued at now())
    * at the next chunk boundary, so FIFO by available_at rotates jobs whenever they outnumber
    * workers. Production sets 20s; omitted (tests only), a slice is unbounded.
    */
   timeSliceMs?: number;
   /**
-   * Pacing (Section 10): after each committed chunk of n items, sleep max(0, n / rate − elapsed),
+   * Pacing: after each committed chunk of n items, sleep max(0, n / rate − elapsed),
    * so one job processes at most this many items per second. Production sets 2,000; omitted
    * (tests only), chunks run back to back.
    */
@@ -36,11 +36,11 @@ type ChunkStep = ChunkResult | { kind: 'interrupted' };
 type Context = Record<string, unknown>;
 
 /**
- * One job loop per worker replica (D2, D13): claim a job, run its chunks until it completes, fails
+ * One job loop per worker replica (the replica count is the global bulk concurrency): claim a job, run its chunks until it completes, fails
  * or the lease is lost, then poll again. Polling alone is sufficient; nothing is pushed to the worker.
  *
  * The loop holds no authoritative state. The job it works on is identified by a lease that every
- * chunk re-proves in the database, and all progress lives in committed rows. Recovery (Section 6):
+ * chunk re-proves in the database, and all progress lives in committed rows. Recovery:
  *
  * - A deadlock or serialization failure re-runs the chunk in a new transaction, up to twice.
  * - A class 23 error from one row re-runs the chunk in row mode (one savepoint per item).
@@ -48,7 +48,7 @@ type Context = Record<string, unknown>;
  *   failed once attempts would exceed MAX_ATTEMPTS, or failed at once if its destination is invalid.
  * - stop() (SIGTERM) lets the chunk in flight finish, starts no other, and yields the job.
  *
- * Fairness (Section 10): each committed chunk is paced to the row rate, and once the time slice
+ * Fairness: each committed chunk is paced to the row rate, and once the time slice
  * is used up the job yields at the next chunk boundary through the same token-guarded write.
  *
  * Every write that ends the lease is token-guarded; if the lease was lost it writes nothing. If such
@@ -63,7 +63,7 @@ export class JobWorker {
     private readonly pool: Pool,
     private readonly settings: WorkerSettings,
     private readonly logger: JsonLogger,
-    /** Test seams only (Section 13); production passes none. */
+    /** Test seams only; production passes none. */
     private readonly hooks: ChunkHooks = {},
   ) {}
 
@@ -167,7 +167,7 @@ export class JobWorker {
   }
 
   /**
-   * One chunk, re-run in-process where Section 6 says so. Every run is a new transaction that
+   * One chunk, re-run in process when the failure classification says so (failures.ts). Every run is a new transaction that
    * proves the lease again in its fence (processNextChunk rolls back a failed run before it throws),
    * so a lost lease ends the retries at once with 'lease_lost'. Throws when the slice must end.
    */

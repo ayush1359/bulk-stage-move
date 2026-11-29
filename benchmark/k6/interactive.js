@@ -1,4 +1,4 @@
-// Interactive load (Section 14): 70% "list a stage page", 30% "move one deal", per workspace, at a
+// Interactive load: 70% "list a stage page", 30% "move one deal", per workspace, at a
 // constant arrival rate. Open model: k6 starts iterations on schedule whatever the latency, so a
 // slow server cannot slow the arrivals and hide its latency (late starts appear as
 // dropped_iterations). Runs in the grafana/k6 container on the benchmark network.

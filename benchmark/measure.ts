@@ -46,7 +46,7 @@ export interface ActivitySample {
 
 /**
  * Samples pg_stat_activity of the benchmark database every `everyMs` on its own connection, until
- * stop() is called (Section 14: Lock = row waits, LWLock = WAL/buffer/B-tree, IO = disk).
+ * stop() is called (Lock = row waits, LWLock = WAL/buffer/B-tree, IO = disk).
  */
 export async function sampleActivity(everyMs = 100): Promise<{ stop: () => Promise<ActivitySample> }> {
   const db = await connect(urlFor(BENCH_DB));
@@ -89,7 +89,7 @@ export async function sampleActivity(everyMs = 100): Promise<{ stop: () => Promi
   };
 }
 
-/** md5 over (id, stage_id, version) of each workspace's opportunities (Section 14 B8). */
+/** md5 over (id, stage_id, version) of each workspace's opportunities: any write changes it. */
 export async function workspaceHashes(db: Client): Promise<Record<string, string>> {
   const { rows } = await db.query<{ name: string; md5: string }>(
     `SELECT w.name, md5(string_agg(o.id || ':' || o.stage_id || ':' || o.version, ',' ORDER BY o.id)) AS md5

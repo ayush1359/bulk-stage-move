@@ -1,9 +1,9 @@
 import { type Queryable, toSafeInt } from '../database/database';
 import { type BulkFilters } from './bulk-moves.requests';
 
-/** Parameterized SQL for the submission transaction (Section 5). */
+/** Parameterized SQL for the submission transaction. */
 
-/** The cap (D4, I4). Materialization reads one row past it to detect overflow without a count. */
+/** The 50,000-target cap, also a CHECK on total_count. Materialization reads one row past it to detect overflow without a count. */
 export const MAX_TARGETS = 50_000;
 
 export interface JobHandle {

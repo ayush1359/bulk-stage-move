@@ -22,7 +22,7 @@ import { API_URL, BASELINE, containerFor, PACING_OFF, run, type StackConfig, sta
 import { resolveTargets, type ResolvedTarget, verifyTargetFilters } from './targets';
 
 /**
- * The benchmark scenarios (Section 14), one function each. Usage, from the repository root:
+ * The benchmark scenarios (BENCHMARKS.md), one function each. Usage, from the repository root:
  *
  *   node dist-bench/benchmark/run.js <scenario...|all> [--reps N]      (make bench-<scenario>)
  *
@@ -31,7 +31,7 @@ import { resolveTargets, type ResolvedTarget, verifyTargetFilters } from './targ
  * ends with the invariant checks. Each run's raw result is written to benchmark/results/raw/.
  */
 
-const RATE = 50; // interactive req/s per workspace (Section 14)
+const RATE = 50; // interactive req/s per workspace
 const WINDOW_S = 20; // interactive window, inside a paced 50k job's ~25 s of execution
 const OUT = process.env.BENCH_OUT ?? join('benchmark', 'results', 'raw');
 
@@ -507,7 +507,7 @@ async function recoveryRun(admin: Client, signal: 'SIGKILL' | 'SIGTERM', pinned:
   };
 }
 
-/** The environment every run reports (Section 14), recorded once per invocation. */
+/** The environment every run reports, recorded once per invocation. */
 async function environment(admin: Client): Promise<Record<string, unknown>> {
   const sh = async (cmd: string, args: string[]): Promise<string> => (await run(cmd, args).catch((e: unknown) => String(e))).trim();
   const settings = await admin.query<{ name: string; setting: string; unit: string | null; source: string }>(

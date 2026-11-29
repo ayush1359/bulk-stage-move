@@ -11,7 +11,7 @@ import { createDomainFixture, type DomainFixture, httpClient, startApi } from '.
 import { jobWithDeals, parkActiveJobs, runSlice, workerPool } from './worker-harness';
 
 /**
- * The benchmark harness (M8) fails loudly and measures what it claims: rejected submissions and
+ * The benchmark harness fails loudly and measures what it claims: rejected submissions and
  * unfinished jobs throw, latency windows exclude requests outside them, and the database checks
  * catch real discrepancies. Recovery is judged from actual database state after a real crash.
  */

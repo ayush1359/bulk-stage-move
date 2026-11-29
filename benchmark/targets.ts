@@ -4,7 +4,7 @@ import { materializationQuery } from '../src/bulk-moves/bulk-moves.repository';
 import { loadIds } from './dataset';
 
 /**
- * The fixed W1 target sets (Section 14): about 1k, about 10k and exactly 50k deals, all moved to
+ * The fixed W1 target sets: about 1k, about 10k and exactly 50k deals, all moved to
  * W1's stage 12. Stages are named by position and resolved to ids at run time. The 50k window
  * ends at the created_at of the 50,001st matching row, which is exact because W1's created_at
  * values are distinct (the dataset guarantees it).

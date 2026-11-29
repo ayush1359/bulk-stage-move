@@ -3,7 +3,7 @@ import { type AppConfig } from '../config/config';
 import { type JsonLogger, serializeError } from '../common/logger';
 
 /**
- * Creates this process's connection pool. Each process owns exactly one bounded pool (Section 10);
+ * Creates this process's connection pool. Each process owns exactly one bounded pool;
  * application_name makes every connection attributable in pg_stat_activity.
  */
 export function createPool(
@@ -20,7 +20,7 @@ export function createPool(
     idleTimeoutMillis: config.role === 'worker' ? 0 : 30_000,
     application_name: applicationName(config, options.purpose),
     // Worker sessions: a connection frozen inside a transaction is killed after 15s, which
-    // releases its row locks (Section 6). API transactions are short and need no such guard.
+    // releases its row locks. API transactions are short and need no such guard.
     ...(config.role === 'worker' ? { idle_in_transaction_session_timeout: 15_000 } : {}),
   });
   // An idle client can fail (e.g. the server restarts). Without a listener pg would crash the process.

@@ -20,7 +20,7 @@ import {
 const SETTINGS: ChunkSettings = { chunkSize: 500, leaseTtlMs: 30_000 };
 
 /**
- * M6 (Section 19): recovery and retries against a real PostgreSQL. Each failure is a real database
+ * Recovery and retries against a real PostgreSQL. Each failure is a real database
  * condition (a deadlock, a lock or statement timeout, a constraint raised by a trigger, a foreign
  * key) or a real SQLSTATE raised from a test-only trigger where the condition itself cannot be
  * produced on demand (40001 under READ COMMITTED). Every scenario ends with the invariant query.

@@ -8,7 +8,7 @@ import { parkActiveJobs, submitJob, workerPool } from './worker-harness';
 const TTL = 30_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-/** Claiming (Section 6, D3, D8, D13): SKIP LOCKED, fresh lease tokens, one running job per workspace. */
+/** Claiming: SKIP LOCKED, fresh lease tokens, one running job per workspace. */
 describe('job claim', () => {
   let fx: DomainFixture;
   let app: INestApplication;

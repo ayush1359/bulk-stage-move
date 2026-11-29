@@ -13,9 +13,9 @@ import { ALL_TRUE, gate, invariants, jobWithDeals, parkActiveJobs, workerPool } 
 const SETTINGS: ChunkSettings = { chunkSize: 500, leaseTtlMs: 30_000 };
 
 /**
- * M5 (Section 19): ownership, atomicity and manual-edit precedence under real concurrency.
+ * Ownership, atomicity and manual-edit precedence under real concurrency.
  * Every actor that must act independently has its own PostgreSQL connection; tests coordinate
- * through hooks (Section 13) and explicit signals, and read state from the database.
+ * through hooks and explicit signals, and read state from the database.
  */
 describe('worker concurrency and fencing', () => {
   let fx: DomainFixture;
@@ -135,7 +135,7 @@ describe('worker concurrency and fencing', () => {
   }
 
   // ---------------------------------------------------------------------------------------------
-  describe('T3: a stale worker cannot write after another worker takes the job (I11)', () => {
+  describe('T3: a stale worker cannot write after another worker takes the job', () => {
     /** Starts worker A's loop and pauses it at beforeFence of its first chunk; B then takes over. */
     async function takeOver(onResume: () => void | Promise<void>) {
       const { jobId, deals } = await jobWithDeals(fx, request, 6);
@@ -242,7 +242,7 @@ describe('worker concurrency and fencing', () => {
   });
 
   // ---------------------------------------------------------------------------------------------
-  describe('T5: a crash during a chunk transaction leaves no trace (I8, I9)', () => {
+  describe('T5: a crash during a chunk transaction leaves no trace', () => {
     it('pg_terminate_backend at beforeCommit rolls back the whole chunk; a new owner completes the job', async () => {
       const { jobId } = await jobWithDeals(fx, request, 12);
       const workerPoolA = poolFor('T5-A');
@@ -277,7 +277,7 @@ describe('worker concurrency and fencing', () => {
       expect(gone.rowCount).toBe(0);
       expect((await workerPoolA.query('SELECT 1 AS ok')).rows).toEqual([{ ok: 1 }]); // broken client was discarded
 
-      // Recovery as in M4: the lease expires, another worker claims and continues from pending items.
+      // Normal recovery: the lease expires, another worker claims and continues from pending items.
       await fx.sql.query("UPDATE bulk_jobs SET lease_expires_at = now() - interval '1 second' WHERE id = $1", [jobId]);
       const workerPoolB = poolFor('T5-B');
       const leaseB = await claim(workerPoolB, 'T5-B', jobId);
@@ -291,7 +291,7 @@ describe('worker concurrency and fencing', () => {
   });
 
   // ---------------------------------------------------------------------------------------------
-  describe('T7: manual edits win (I6, I7)', () => {
+  describe('T7: manual edits win', () => {
     /** Claims the job and runs its chunk paused at beforeFence; `whilePaused` runs during the pause. */
     async function runChunkAfter(jobId: number, whilePaused: () => Promise<void>): Promise<ClaimedJob> {
       const pool = poolFor(`T7-${jobId}`);
@@ -356,7 +356,7 @@ describe('worker concurrency and fencing', () => {
       const pool = poolFor('T7-C');
       const lease = await claim(pool, 'T7-C', jobId);
 
-      // The manual move transaction (Section 8), stopped just before its COMMIT.
+      // The manual move transaction, stopped just before its COMMIT.
       const user = await session();
       const { rows: pidRows } = await user.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
       const userPid = pidRows[0]?.pid ?? 0;
@@ -398,7 +398,7 @@ describe('worker concurrency and fencing', () => {
   });
 
   // ---------------------------------------------------------------------------------------------
-  describe('bounded lock waits on both write paths (Section 10)', () => {
+  describe('bounded lock waits on both write paths', () => {
     it('bulk path: a row held past lock_timeout (2s) fails the chunk with 55P03 and rolls all of it back', async () => {
       const { jobId, deals } = await jobWithDeals(fx, request, 4);
       const pool = poolFor('LT-bulk');

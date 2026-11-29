@@ -89,7 +89,7 @@ describe('seed', () => {
     });
   });
 
-  // The step contract that M1/M2 datasets follow: fixed keys + ON CONFLICT, one transaction.
+  // The step contract that seed datasets follow: fixed keys + ON CONFLICT, one transaction.
   describe('step contract', () => {
     const dir = (): Promise<string> =>
       migrationDir({ '0001_t.sql': 'CREATE TABLE t (id int PRIMARY KEY);' });

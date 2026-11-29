@@ -2,7 +2,7 @@ import { type INestApplication } from '@nestjs/common';
 import { createDomainFixture, type DomainFixture, httpClient, type HttpResult, startApi } from './api-harness';
 
 /**
- * Idempotency is decided before any validation that depends on mutable state (Section 7):
+ * Idempotency is decided before any validation that depends on mutable state:
  * an existing key is judged only by its request hash. Stage changes after the original
  * submission cannot turn a valid replay into an error, and a reused key with a different
  * payload is idempotency_key_reused even when that payload would also fail validation.

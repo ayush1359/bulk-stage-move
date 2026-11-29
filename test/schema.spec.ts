@@ -4,8 +4,8 @@ import { migrationStatus, runMigrations } from '../src/migrations/runner';
 import { createScratchDb, REPO_MIGRATIONS, type ScratchDb } from './helpers';
 
 /**
- * M1: the database itself enforces tenant integrity, the lease invariant, progress accounting,
- * item terminality and transition rules (architecture Section 3 + invariants table).
+ * The database itself enforces tenant integrity, the lease invariant, progress accounting,
+ * item terminality and transition rules (migrations/0001_domain_schema.sql).
  *
  * One scratch database with the repository migrations applied. A small fixture is committed in
  * beforeAll; every test runs inside a transaction that is rolled back, and every expected
@@ -184,8 +184,8 @@ describe('valid rows across all six tables', () => {
     expect(await ok(item({ seq: 2 }))).toMatchObject({ status: 'pending', reason: null, processed_at: null });
   });
 
-  it('admits every job and item write the architecture performs (Sections 5, 6, 8)', async () => {
-    // Submission: job row with total 0, items, then finalize (Section 5).
+  it('admits every job and item write the application performs', async () => {
+    // Submission: job row with total 0, items, then finalize.
     const j = String((await ok(job({ total_count: 0 }))).id);
     await ok(item({ job_id: j, seq: 1 }));
     await ok(item({ job_id: j, seq: 2, opportunity_id: 999_999 })); // later deleted → not_found
@@ -198,7 +198,7 @@ describe('valid rows across all six tables', () => {
       [zero],
     );
 
-    // Claim, yield, re-claim, job-level retry, re-claim (Section 6).
+    // Claim, yield, re-claim, job-level retry, re-claim.
     const claim = `UPDATE bulk_jobs SET status = 'running', lease_token = gen_random_uuid(),
                      lease_expires_at = now() + interval '30 seconds', lease_owner = 'w1',
                      started_at = coalesce(started_at, now()) WHERE id = $1`;
@@ -217,7 +217,7 @@ describe('valid rows across all six tables', () => {
     );
     await c.query(claim, [j]);
 
-    // Chunk: CAS move, transition, outcomes, counters + cursor (Section 6 steps c–f).
+    // Chunk: CAS move, transition, outcomes, counters + cursor (chunk steps c–f).
     await c.query(
       `UPDATE opportunities SET stage_id = $2, version = version + 1, updated_at = now()
         WHERE workspace_id = $1 AND id = $3`,
@@ -259,7 +259,7 @@ describe('valid rows across all six tables', () => {
   });
 });
 
-describe('tenant integrity (I1): composite foreign keys', () => {
+describe('tenant integrity: composite foreign keys', () => {
   it('rejects an opportunity whose stage belongs to another workspace', async () => {
     await rejects(opportunity({ stage_id: fx.b1 }), SQLSTATE.foreignKey, 'opportunities_workspace_id_stage_id_fkey');
   });
@@ -329,7 +329,7 @@ describe('workspaces, stages and opportunities: column rules', () => {
 });
 
 describe('bulk jobs: identity, idempotency and per-workspace cap', () => {
-  it('rejects a second job with the same idempotency key in a workspace (I2)', async () => {
+  it('rejects a second job with the same idempotency key in a workspace', async () => {
     await ok(job({ idempotency_key: 'dup' }));
     await rejects(job({ idempotency_key: 'dup' }), SQLSTATE.unique, 'bulk_jobs_workspace_id_idempotency_key_key');
   });
@@ -339,7 +339,7 @@ describe('bulk jobs: identity, idempotency and per-workspace cap', () => {
     await ok(job({ idempotency_key: 'shared', workspace_id: fx.wsB, dest_stage_id: fx.b1 }));
   });
 
-  it('allows at most one running job per workspace (I15)', async () => {
+  it('allows at most one running job per workspace', async () => {
     await ok(job({ status: 'running', ...lease() }));
     await rejects(job({ status: 'running', ...lease() }), SQLSTATE.unique, 'bj_one_running_per_ws');
     await ok(job({ status: 'running', ...lease(), workspace_id: fx.wsB, dest_stage_id: fx.b1 }));
@@ -352,7 +352,7 @@ describe('bulk jobs: identity, idempotency and per-workspace cap', () => {
   });
 });
 
-describe('lease invariant (I11): running ⇔ token and expiry', () => {
+describe('lease invariant: running ⇔ token and expiry', () => {
   const token = randomUUID();
   const expiry = new Date(Date.now() + 30_000);
 
@@ -395,7 +395,7 @@ describe('lease invariant (I11): running ⇔ token and expiry', () => {
   });
 });
 
-describe('progress accounting (I13, I14)', () => {
+describe('progress accounting', () => {
   it.each(['moved_count', 'skipped_count', 'failed_count', 'cursor_seq', 'attempts'])(
     'rejects a negative %s',
     async (column) => {
@@ -439,7 +439,7 @@ describe('progress accounting (I13, I14)', () => {
   });
 });
 
-describe('bulk job items (I5)', () => {
+describe('bulk job items', () => {
   const now = new Date();
 
   it('rejects an unknown status', async () => {
@@ -462,7 +462,7 @@ describe('bulk job items (I5)', () => {
     await rejects(item({ status: 'skipped', reason, processed_at: now }), SQLSTATE.check, 'bulk_job_items_reason_check');
   });
 
-  // Regression for deviation F6: the Section 3 text accepted this row (NULL passes a CHECK).
+  // Regression: without `reason IS NOT NULL`, this row would pass (a NULL CHECK result passes).
   it('rejects skipped without a reason', async () => {
     await rejects(item({ status: 'skipped', processed_at: now }), SQLSTATE.check, 'bulk_job_items_reason_check');
   });
@@ -498,7 +498,7 @@ describe('bulk job items (I5)', () => {
   });
 });
 
-describe('stage transitions (I10)', () => {
+describe('stage transitions', () => {
   it('rejects identical from-stage and to-stage', async () => {
     await rejects(transition({ to_stage_id: fx.a1 }), SQLSTATE.check, 'stage_transitions_distinct_stages_check');
   });
@@ -518,7 +518,7 @@ describe('stage transitions (I10)', () => {
   it('allows one bulk transition per opportunity per job', async () => {
     await ok(transition({ source: 'bulk', bulk_job_id: fx.jobA }));
     await rejects(transition({ source: 'bulk', bulk_job_id: fx.jobA }), SQLSTATE.unique, 'st_bulk_once');
-    // The architecture's dedup path: ON CONFLICT on the partial index inserts nothing.
+    // The worker's dedup path: ON CONFLICT on the partial index inserts nothing.
     const [sql, params] = transition({ source: 'bulk', bulk_job_id: fx.jobA });
     const res = await c.query(
       sql.replace(
@@ -553,7 +553,7 @@ describe('catalog: the schema PostgreSQL actually holds', () => {
     );
   });
 
-  it('has exactly the indexes of Section 11 (two on opportunities)', async () => {
+  it('has exactly the intended indexes (two on opportunities)', async () => {
     const indexes = await rows(
       `SELECT tablename, indexname, indexdef FROM pg_indexes
         WHERE schemaname = 'public' AND tablename <> 'schema_migrations' ORDER BY 1, 2`,
@@ -576,7 +576,7 @@ describe('catalog: the schema PostgreSQL actually holds', () => {
     ]);
   });
 
-  it('has exactly the foreign keys of Section 3, none from items to opportunities', async () => {
+  it('has exactly the intended foreign keys, none from items to opportunities', async () => {
     const fks = await rows(
       `SELECT conrelid::regclass::text AS tbl, pg_get_constraintdef(oid) AS def
          FROM pg_constraint WHERE contype = 'f' AND connamespace = 'public'::regnamespace

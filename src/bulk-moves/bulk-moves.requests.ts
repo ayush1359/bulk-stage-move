@@ -5,7 +5,7 @@ import { type CanonicalValue } from './canonical';
 import { type ItemStatus } from './job-progress.repository';
 
 /**
- * Parsing for POST /bulk-moves (Section 4, "Bulk request and validation"). Produces the
+ * Parsing for POST /bulk-moves. Produces the
  * normalized request: arrays sorted, timestamps as UTC ISO strings, absent filters omitted.
  * That normalized value is what is hashed, stored in bulk_jobs.filters and used to build SQL.
  */
@@ -189,7 +189,7 @@ function optionalTimestamp(raw: Record<string, unknown>, key: string, issues: Is
   return parsed;
 }
 
-/** GET /bulk-moves/:job_id/items: ?limit is 1–500 (Section 4); the default is ours. */
+/** GET /bulk-moves/:job_id/items: ?limit is 1–500, default 100. */
 export const ITEMS_PAGE_LIMIT = { default: 100, min: 1, max: 500 } as const;
 const ITEM_STATUSES: readonly ItemStatus[] = ['pending', 'moved', 'skipped', 'failed'];
 
