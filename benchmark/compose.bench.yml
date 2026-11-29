@@ -1,0 +1,14 @@
+# Benchmark stack: the same images and services as docker-compose.yml, run as its own compose
+# project with its own PostgreSQL volume, so benchmarks never touch the development database:
+#
+#   POSTGRES_DB=bsm_bench POSTGRES_HOST_PORT=5434 API_HOST_PORT=3001 \
+#     docker compose -p bsm-bench -f docker-compose.yml -f benchmark/compose.bench.yml up -d ...
+#
+# (`make bench-*` targets do this.) The only addition: the worker settings a benchmark varies are
+# passed through. Their defaults are the production defaults.
+services:
+  worker:
+    environment:
+      WORKER_CHUNK_SIZE: ${WORKER_CHUNK_SIZE:-500}
+      WORKER_PACING_ROWS_PER_SEC: ${WORKER_PACING_ROWS_PER_SEC:-2000}
+      WORKER_TIME_SLICE_MS: ${WORKER_TIME_SLICE_MS:-20000}

@@ -1,0 +1,281 @@
+{
+  "scenario": "b6",
+  "rep": 2,
+  "variant": "workers-2-pacing-off",
+  "config": {
+    "workers": 2,
+    "chunkSize": 500,
+    "pacingRowsPerSec": 1000000
+  },
+  "makespan_ms": 3182,
+  "aggregate_rows_per_sec": 19874,
+  "jobs": {
+    "W1": {
+      "job_id": 13,
+      "total": 50000,
+      "outcome": {
+        "moved": 50000,
+        "skipped": 0,
+        "failed": 0,
+        "pending": 0
+      },
+      "attempts": 0,
+      "submit_ms": 188,
+      "queue_wait_ms": 957,
+      "first_progress_ms": 1017,
+      "exec_ms": 2225,
+      "wall_ms": 3182,
+      "final_chunk_to_completion_ms": 0,
+      "rows_per_sec": 22472,
+      "chunks": {
+        "chunks": 100,
+        "rows": 50000,
+        "ms": {
+          "p50": 21,
+          "p95": 29,
+          "max": 53
+        },
+        "firstCommitAt": "2026-11-29T05:51:03.658Z",
+        "lastCommitAt": "2026-11-29T05:51:05.823Z",
+        "retries": {
+          "57014": 0,
+          "55P03": 0
+        },
+        "inProcessRetries": 0,
+        "yields": {},
+        "claims": 1
+      }
+    },
+    "W3": {
+      "job_id": 14,
+      "total": 1890,
+      "outcome": {
+        "moved": 1890,
+        "skipped": 0,
+        "failed": 0,
+        "pending": 0
+      },
+      "attempts": 0,
+      "submit_ms": 15,
+      "queue_wait_ms": 835,
+      "first_progress_ms": 877,
+      "exec_ms": 117,
+      "wall_ms": 952,
+      "final_chunk_to_completion_ms": 0,
+      "rows_per_sec": 16154,
+      "chunks": {
+        "chunks": 4,
+        "rows": 1890,
+        "ms": {
+          "p50": 27,
+          "p95": 36,
+          "max": 36
+        },
+        "firstCommitAt": "2026-11-29T05:51:03.697Z",
+        "lastCommitAt": "2026-11-29T05:51:03.772Z",
+        "retries": {
+          "57014": 0,
+          "55P03": 0
+        },
+        "inProcessRetries": 0,
+        "yields": {},
+        "claims": 1
+      }
+    },
+    "W4": {
+      "job_id": 15,
+      "total": 4589,
+      "outcome": {
+        "moved": 4589,
+        "skipped": 0,
+        "failed": 0,
+        "pending": 0
+      },
+      "attempts": 0,
+      "submit_ms": 20,
+      "queue_wait_ms": 941,
+      "first_progress_ms": 967,
+      "exec_ms": 196,
+      "wall_ms": 1137,
+      "final_chunk_to_completion_ms": 0,
+      "rows_per_sec": 23413,
+      "chunks": {
+        "chunks": 10,
+        "rows": 4589,
+        "ms": {
+          "p50": 20,
+          "p95": 24,
+          "max": 24
+        },
+        "firstCommitAt": "2026-11-29T05:51:03.801Z",
+        "lastCommitAt": "2026-11-29T05:51:03.971Z",
+        "retries": {
+          "57014": 0,
+          "55P03": 0
+        },
+        "inProcessRetries": 0,
+        "yields": {},
+        "claims": 1
+      }
+    },
+    "W5": {
+      "job_id": 16,
+      "total": 2677,
+      "outcome": {
+        "moved": 2677,
+        "skipped": 0,
+        "failed": 0,
+        "pending": 0
+      },
+      "attempts": 0,
+      "submit_ms": 14,
+      "queue_wait_ms": 1119,
+      "first_progress_ms": 1141,
+      "exec_ms": 106,
+      "wall_ms": 1225,
+      "final_chunk_to_completion_ms": 0,
+      "rows_per_sec": 25255,
+      "chunks": {
+        "chunks": 6,
+        "rows": 2677,
+        "ms": {
+          "p50": 18,
+          "p95": 20,
+          "max": 20
+        },
+        "firstCommitAt": "2026-11-29T05:51:03.996Z",
+        "lastCommitAt": "2026-11-29T05:51:04.080Z",
+        "retries": {
+          "57014": 0,
+          "55P03": 0
+        },
+        "inProcessRetries": 0,
+        "yields": {},
+        "claims": 1
+      }
+    },
+    "W6": {
+      "job_id": 17,
+      "total": 4084,
+      "outcome": {
+        "moved": 4084,
+        "skipped": 0,
+        "failed": 0,
+        "pending": 0
+      },
+      "attempts": 0,
+      "submit_ms": 19,
+      "queue_wait_ms": 1213,
+      "first_progress_ms": 1234,
+      "exec_ms": 168,
+      "wall_ms": 1381,
+      "final_chunk_to_completion_ms": 0,
+      "rows_per_sec": 24310,
+      "chunks": {
+        "chunks": 9,
+        "rows": 4084,
+        "ms": {
+          "p50": 19,
+          "p95": 22,
+          "max": 22
+        },
+        "firstCommitAt": "2026-11-29T05:51:04.103Z",
+        "lastCommitAt": "2026-11-29T05:51:04.250Z",
+        "retries": {
+          "57014": 0,
+          "55P03": 0
+        },
+        "inProcessRetries": 0,
+        "yields": {},
+        "claims": 1
+      }
+    }
+  },
+  "load": {
+    "rate_per_workspace": 50,
+    "duration": "10s",
+    "dropped_iterations": 0,
+    "window": {
+      "w2": {
+        "from": "2026-11-29T05:51:03.598Z",
+        "to": "2026-11-29T05:51:05.823Z",
+        "requests": 112,
+        "achieved_rps": 50.3,
+        "p50": 1.1,
+        "p95": 3.9,
+        "p99": 5.9,
+        "max": 6.5,
+        "list_p99": 3.9,
+        "move_p99": 6.5,
+        "error_rate": 0,
+        "outcomes": {
+          "2xx": 112,
+          "503_busy_retry": 0,
+          "4xx": 0,
+          "5xx_other": 0,
+          "timeout_or_network": 0
+        }
+      }
+    },
+    "whole_run": {
+      "w2": {
+        "requests": 501,
+        "p50": 2.6,
+        "p95": 6.8,
+        "p99": 8.7,
+        "error_rate": 0
+      }
+    }
+  },
+  "db": {
+    "wal_bytes": 143765584,
+    "hot": {
+      "opportunities": {
+        "updates": 63385,
+        "hot_ratio": 0
+      },
+      "bulk_jobs": {
+        "updates": 273,
+        "hot_ratio": 0.963
+      },
+      "bulk_job_items": {
+        "updates": 63240,
+        "hot_ratio": 0.046
+      },
+      "stage_transitions": {
+        "updates": 0,
+        "hot_ratio": null
+      }
+    },
+    "activity": {
+      "samples": 101,
+      "peakConnections": {
+        "bsm-api": 2,
+        "bsm-api-submission": 1,
+        "bsm-worker": 2
+      },
+      "waits": {
+        "Lock": 0,
+        "LWLock": 2,
+        "IO": 9,
+        "Client": 0,
+        "IPC": 0,
+        "CPU/none": 28
+      },
+      "activeBackends": 39
+    },
+    "changed_workspaces": [
+      "W1",
+      "W2",
+      "W3",
+      "W4",
+      "W5",
+      "W6"
+    ],
+    "unexpected_changes": [],
+    "stage_arithmetic_mismatches": [],
+    "invariant_violations": [],
+    "jobs_not_terminal": 0
+  },
+  "passed": true
+}

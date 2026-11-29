@@ -1,0 +1,92 @@
+{
+  "scenario": "b2-submit",
+  "rep": 3,
+  "variant": "medium-load",
+  "targets": 9497,
+  "submit_ms": [
+    89
+  ],
+  "load": {
+    "rate_per_workspace": 50,
+    "duration": "20s",
+    "dropped_iterations": 0,
+    "window": {
+      "w1": {
+        "from": "2026-11-29T05:27:45.649Z",
+        "to": "2026-11-29T05:28:05.651Z",
+        "requests": 1001,
+        "achieved_rps": 50,
+        "p50": 2.9,
+        "p95": 7.5,
+        "p99": 9.7,
+        "max": 28.5,
+        "list_p99": 5.5,
+        "move_p99": 13.2,
+        "error_rate": 0,
+        "outcomes": {
+          "2xx": 1001,
+          "503_busy_retry": 0,
+          "4xx": 0,
+          "5xx_other": 0,
+          "timeout_or_network": 0
+        }
+      }
+    },
+    "whole_run": {
+      "w1": {
+        "requests": 1001,
+        "p50": 2.9,
+        "p95": 7.5,
+        "p99": 9.7,
+        "error_rate": 0
+      }
+    }
+  },
+  "plan": "Insert on bulk_job_items  (cost=11694.25..11989.01 rows=0 width=0) (actual time=31.167..31.168 rows=0 loops=1)\n  Buffers: shared hit=34922 read=1804 dirtied=126 written=89\n  ->  Subquery Scan on \"*SELECT*\"  (cost=11694.25..11989.01 rows=9070 width=104) (actual time=20.115..21.977 rows=9498 loops=1)\n        Buffers: shared hit=6065 read=1767\n        ->  Limit  (cost=11694.25..11875.63 rows=9070 width=36) (actual time=20.114..21.526 rows=9498 loops=1)\n              Buffers: shared hit=6065 read=1767\n              ->  WindowAgg  (cost=11694.25..11875.63 rows=9070 width=36) (actual time=20.114..21.215 rows=9498 loops=1)\n                    Buffers: shared hit=6065 read=1767\n                    ->  Sort  (cost=11694.23..11716.91 rows=9070 width=20) (actual time=20.109..20.312 rows=9498 loops=1)\n                          Sort Key: o.stage_id, o.id\n                          Sort Method: quicksort  Memory: 756kB\n                          Buffers: shared hit=6065 read=1767\n                          ->  Bitmap Heap Scan on opportunities o  (cost=2641.80..11098.02 rows=9070 width=20) (actual time=15.505..19.585 rows=9498 loops=1)\n                                Recheck Cond: ((workspace_id = '2'::bigint) AND (stage_id = ANY ('{14}'::bigint[])))\n                                Filter: ((status = ANY ('{open}'::text[])) AND (created_at >= '2026-08-15 00:00:00+00'::timestamp with time zone))\n                                Rows Removed by Filter: 50695\n                                Heap Blocks: exact=7298\n                                Buffers: shared hit=6065 read=1767\n                                ->  Bitmap Index Scan on opp_ws_stage_id  (cost=0.00..2639.53 rows=57911 width=0) (actual time=3.609..3.609 rows=60193 loops=1)\n                                      Index Cond: ((workspace_id = '2'::bigint) AND (stage_id = ANY ('{14}'::bigint[])))\n                                      Buffers: shared hit=1 read=533\nPlanning Time: 0.058 ms\nTrigger for constraint bulk_job_items_job_id_fkey: time=15.234 calls=9498\nExecution Time: 46.660 ms",
+  "db": {
+    "wal_bytes": 7597224,
+    "hot": {
+      "opportunities": {
+        "updates": 263,
+        "hot_ratio": 0
+      },
+      "bulk_jobs": {
+        "updates": 1,
+        "hot_ratio": 1
+      },
+      "bulk_job_items": {
+        "updates": 0,
+        "hot_ratio": null
+      },
+      "stage_transitions": {
+        "updates": 0,
+        "hot_ratio": null
+      }
+    },
+    "activity": {
+      "samples": 196,
+      "peakConnections": {
+        "bsm-api": 2,
+        "bsm-api-submission": 1,
+        "bsm-worker": 0
+      },
+      "waits": {
+        "Lock": 0,
+        "LWLock": 0,
+        "IO": 9,
+        "Client": 0,
+        "IPC": 0,
+        "CPU/none": 7
+      },
+      "activeBackends": 17
+    },
+    "changed_workspaces": [
+      "W1"
+    ],
+    "unexpected_changes": [],
+    "stage_arithmetic_mismatches": [],
+    "invariant_violations": [],
+    "jobs_not_terminal": 1
+  },
+  "passed": true
+}

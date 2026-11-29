@@ -17,8 +17,9 @@
     "migrate": "node dist/cli/migrate.js",
     "migrate:status": "node dist/cli/migrate.js status",
     "seed": "node dist/cli/seed.js",
-    "test": "npm run build && jest",
-    "test:stack": "jest -c jest.stack.config.js"
+    "test": "npm run build && npm run build:bench && jest",
+    "test:stack": "jest -c jest.stack.config.js",
+    "build:bench": "rm -rf dist-bench && tsc -p tsconfig.bench.json"
   },
   "dependencies": {
     "@nestjs/common": "^11.2.12",

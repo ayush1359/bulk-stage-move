@@ -1,0 +1,189 @@
+{
+  "seed": 20261129,
+  "timings": {
+    "generate_ms": 26719,
+    "vacuum_analyze_ms": 221
+  },
+  "size": "123 MB",
+  "report": {
+    "fingerprint": "3723d6371dc87347f7ae97f14104dc0e",
+    "workspaces": [
+      {
+        "name": "W1",
+        "opportunities": 500000,
+        "stages": [
+          150343,
+          89086,
+          60193,
+          44840,
+          35082,
+          30171,
+          25013,
+          19946,
+          17554,
+          12644,
+          10148,
+          4980
+        ],
+        "owners": 50,
+        "statuses": {
+          "won": 89816,
+          "lost": 85498,
+          "open": 299903,
+          "abandoned": 24783
+        },
+        "createdFrom": "2025-05-01T13:10:33.000Z",
+        "createdTo": "2026-10-31T23:59:36.000Z",
+        "valueCents": {
+          "min": 1000,
+          "median": 99781,
+          "max": 9999809
+        }
+      },
+      {
+        "name": "W2",
+        "opportunities": 3500,
+        "stages": [
+          1275,
+          890,
+          672,
+          378,
+          285
+        ],
+        "owners": 12,
+        "statuses": {
+          "won": 624,
+          "lost": 616,
+          "open": 2090,
+          "abandoned": 170
+        },
+        "createdFrom": "2025-05-07T13:28:59.000Z",
+        "createdTo": "2026-10-31T23:03:31.000Z",
+        "valueCents": {
+          "min": 1001,
+          "median": 108039,
+          "max": 9983754
+        }
+      },
+      {
+        "name": "W3",
+        "opportunities": 2000,
+        "stages": [
+          544,
+          452,
+          309,
+          252,
+          204,
+          129,
+          110
+        ],
+        "owners": 8,
+        "statuses": {
+          "won": 337,
+          "lost": 356,
+          "open": 1220,
+          "abandoned": 87
+        },
+        "createdFrom": "2025-05-09T16:19:51.000Z",
+        "createdTo": "2026-10-31T22:21:10.000Z",
+        "valueCents": {
+          "min": 1003,
+          "median": 98172,
+          "max": 9972777
+        }
+      },
+      {
+        "name": "W4",
+        "opportunities": 5000,
+        "stages": [
+          1465,
+          989,
+          910,
+          694,
+          531,
+          411
+        ],
+        "owners": 15,
+        "statuses": {
+          "won": 935,
+          "lost": 854,
+          "open": 2983,
+          "abandoned": 228
+        },
+        "createdFrom": "2025-05-06T11:45:36.000Z",
+        "createdTo": "2026-10-31T23:20:28.000Z",
+        "valueCents": {
+          "min": 1007,
+          "median": 94898,
+          "max": 9996100
+        }
+      },
+      {
+        "name": "W5",
+        "opportunities": 2750,
+        "stages": [
+          658,
+          518,
+          399,
+          325,
+          281,
+          215,
+          166,
+          115,
+          73
+        ],
+        "owners": 10,
+        "statuses": {
+          "won": 511,
+          "lost": 445,
+          "open": 1649,
+          "abandoned": 145
+        },
+        "createdFrom": "2025-05-08T09:39:54.000Z",
+        "createdTo": "2026-10-31T22:48:07.000Z",
+        "valueCents": {
+          "min": 1006,
+          "median": 85753,
+          "max": 9968712
+        }
+      },
+      {
+        "name": "W6",
+        "opportunities": 4250,
+        "stages": [
+          1135,
+          831,
+          607,
+          490,
+          412,
+          374,
+          235,
+          166
+        ],
+        "owners": 14,
+        "statuses": {
+          "won": 750,
+          "lost": 745,
+          "open": 2551,
+          "abandoned": 204
+        },
+        "createdFrom": "2025-05-06T22:54:49.000Z",
+        "createdTo": "2026-10-31T23:13:29.000Z",
+        "valueCents": {
+          "min": 1002,
+          "median": 97382,
+          "max": 9950603
+        }
+      }
+    ],
+    "workspaceSwitches": 34750,
+    "w1DuplicateCreatedAt": 0,
+    "crossWorkspaceStageRefs": 0
+  },
+  "targets": {
+    "small": 997,
+    "medium": 9498,
+    "full": 50000
+  },
+  "problems": []
+}

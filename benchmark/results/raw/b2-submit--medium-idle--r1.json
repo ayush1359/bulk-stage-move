@@ -1,0 +1,55 @@
+{
+  "scenario": "b2-submit",
+  "rep": 1,
+  "variant": "medium-idle",
+  "targets": 9498,
+  "submit_ms": [
+    55
+  ],
+  "load": null,
+  "plan": "Insert on bulk_job_items  (cost=11694.25..11989.01 rows=0 width=0) (actual time=37.307..37.308 rows=0 loops=1)\n  Buffers: shared hit=34922 read=1804 dirtied=126 written=89\n  ->  Subquery Scan on \"*SELECT*\"  (cost=11694.25..11989.01 rows=9070 width=104) (actual time=27.055..28.705 rows=9498 loops=1)\n        Buffers: shared hit=6065 read=1767\n        ->  Limit  (cost=11694.25..11875.63 rows=9070 width=36) (actual time=27.054..28.307 rows=9498 loops=1)\n              Buffers: shared hit=6065 read=1767\n              ->  WindowAgg  (cost=11694.25..11875.63 rows=9070 width=36) (actual time=27.053..28.034 rows=9498 loops=1)\n                    Buffers: shared hit=6065 read=1767\n                    ->  Sort  (cost=11694.23..11716.91 rows=9070 width=20) (actual time=27.047..27.224 rows=9498 loops=1)\n                          Sort Key: o.stage_id, o.id\n                          Sort Method: quicksort  Memory: 756kB\n                          Buffers: shared hit=6065 read=1767\n                          ->  Bitmap Heap Scan on opportunities o  (cost=2641.80..11098.02 rows=9070 width=20) (actual time=21.257..26.556 rows=9498 loops=1)\n                                Recheck Cond: ((workspace_id = '2'::bigint) AND (stage_id = ANY ('{14}'::bigint[])))\n                                Filter: ((status = ANY ('{open}'::text[])) AND (created_at >= '2026-08-15 00:00:00+00'::timestamp with time zone))\n                                Rows Removed by Filter: 50695\n                                Heap Blocks: exact=7298\n                                Buffers: shared hit=6065 read=1767\n                                ->  Bitmap Index Scan on opp_ws_stage_id  (cost=0.00..2639.53 rows=57911 width=0) (actual time=5.901..5.901 rows=60193 loops=1)\n                                      Index Cond: ((workspace_id = '2'::bigint) AND (stage_id = ANY ('{14}'::bigint[])))\n                                      Buffers: shared hit=1 read=533\nPlanning Time: 0.047 ms\nTrigger for constraint bulk_job_items_job_id_fkey: time=14.140 calls=9498\nExecution Time: 51.705 ms",
+  "db": {
+    "wal_bytes": 2294848,
+    "hot": {
+      "opportunities": {
+        "updates": 0,
+        "hot_ratio": null
+      },
+      "bulk_jobs": {
+        "updates": 0,
+        "hot_ratio": null
+      },
+      "bulk_job_items": {
+        "updates": 0,
+        "hot_ratio": null
+      },
+      "stage_transitions": {
+        "updates": 0,
+        "hot_ratio": null
+      }
+    },
+    "activity": {
+      "samples": 1,
+      "peakConnections": {
+        "bsm-api": 2,
+        "bsm-api-submission": 0,
+        "bsm-worker": 0
+      },
+      "waits": {
+        "Lock": 0,
+        "LWLock": 0,
+        "IO": 0,
+        "Client": 0,
+        "IPC": 0,
+        "CPU/none": 0
+      },
+      "activeBackends": 0
+    },
+    "changed_workspaces": [],
+    "unexpected_changes": [],
+    "stage_arithmetic_mismatches": [],
+    "invariant_violations": [],
+    "jobs_not_terminal": 1
+  },
+  "passed": true
+}

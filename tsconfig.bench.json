@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "outDir": "dist-bench",
+    "rootDir": ".",
+    "types": ["node"]
+  },
+  "include": ["src", "benchmark"],
+  "exclude": ["benchmark/k6"]
+}

@@ -8,7 +8,8 @@ queue, the checkpoints and the progress. There is no Redis, Kafka or scheduler.
 > progress with derived health (`GET /bulk-moves/:job_id`) and item inspection
 > (`GET /bulk-moves/:job_id/items`) are in place. The worker fences every job-state write, recovers
 > from crashes and failures (M6), and shares capacity fairly: 20s time slices, 2,000 rows/s pacing
-> and one running job per workspace (T11). The full seed and benchmarks arrive in M8.
+> and one running job per workspace (T11). M8 adds the 500k benchmark dataset and the B1–B8
+> benchmark suite; measured results are in [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Prerequisites
 
@@ -362,7 +363,24 @@ first.
 | `job-progress.spec.ts` | Progress through a job's life (new, zero-target, claimed, between chunks, completed, partially failed, mixed outcomes, retry scheduled and due, yield after a retry); a read during a chunk in flight neither waits nor sees uncommitted work; health from real rows; `/items` (default and maximum page, a 1,200-item walk with no duplicate or gap, status filters, empty pages, the primary-key plan, every invalid parameter); workspace isolation and 404/400 cases |
 | `worker-fairness.spec.ts` | Time-slice yield (queued now, cursor kept, not an attempt, claimed at once by another worker); round-robin on one worker; T11 (2 workers, 4 jobs in A then 1 in B: B starts within one slice, never 2 running per workspace); pacing intervals and rate; stop() cutting a pause short; the pacing/lease config check; when the reduced chunk size resets; lease fields on every exit; T12 smoke (interactive p99 during a bulk job with the submission pool saturated, at most 5 interactive connections, 1 per worker) |
 | `worker-process-recovery.spec.ts` | Real processes: T6 (SIGKILL mid-chunk at 3,000 of 5,000; the transaction rolls back; a new worker resumes after the lease expires with `attempts = 1`, no duplicate), SIGTERM (chunk in flight commits, the job yields with attempts unchanged and is claimed at once), a reduced chunk size surviving a process restart |
+| `bench-dataset.spec.ts` | The benchmark dataset generator (W1 at 20,000 rows, W2–W6 full size): matches its spec, byte-identical for the same seed (ids included), different for another seed, ids interleaved and following creation time, recent months weighted, no cross-workspace rows; destructive operations refuse non-benchmark databases; reset from the template discards a run's changes |
+| `bench-invariants.spec.ts` | The benchmark invariant checker passes on a correct job and catches each corruption: wrong counters, a completed job with a pending item, a missing or duplicated transition, a moved deal outside the destination with no transition, a foreign-workspace item, leftover lease fields, a write after completion; the CLI exits 0 and 1 |
+| `bench-harness.spec.ts` | Harness helpers fail loudly (rejected submission, a job that fails or never finishes), windowed latency excludes outside requests, log parsing, stage-count arithmetic and workspace hashes catch real changes, and the recovery verdict from real database state after a backend killed mid-chunk |
 | `stack/stack.stack.ts` | The running stack: migrated, API healthy over the network, 2 workers each holding 1 connection, seeded workspaces served and isolated (read-only), a zero-target submission replayed across runs |
+
+## Benchmarks
+
+```sh
+make bench-seed      # benchmark PostgreSQL (own volume, port 5434) + the 517,500-row dataset, verified
+make bench-b2        # one scenario (b1 b2 b2-submit b3 b4 b5 b6 b7 b8), REPS=3 by default
+make bench-all       # every scenario (about 70 minutes)
+make bench-report    # tables (median [min–max]) from benchmark/results/raw
+make bench-verify    # invariant checks on the benchmark database; exits 1 on a violation
+```
+
+They run as a separate compose project, so the development stack and database are untouched.
+The harness runs on the host (Node 24 and `npm ci`, plus Docker). Methodology, environment and
+results: [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Layout
 
@@ -385,4 +403,6 @@ src/
   cli/                          migrate and seed commands
 migrations/                     NNNN_name.sql files (0001: domain schema)
 test/                           Jest suites; test/stack runs against the compose stack
+benchmark/                      M8 tooling: dataset, scenarios, k6 script, invariant checker, report
+                                (separate build: tsconfig.bench.json -> dist-bench/)
 ```

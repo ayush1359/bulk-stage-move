@@ -1,0 +1,58 @@
+{
+  "scenario": "b2-submit",
+  "rep": 3,
+  "variant": "medium-concurrent-4",
+  "targets": 9498,
+  "submit_ms": [
+    68,
+    111,
+    66,
+    109
+  ],
+  "load": null,
+  "plan": "Insert on bulk_job_items  (cost=11694.25..11989.01 rows=0 width=0) (actual time=35.164..35.164 rows=0 loops=1)\n  Buffers: shared hit=34922 read=1804 dirtied=126 written=89\n  ->  Subquery Scan on \"*SELECT*\"  (cost=11694.25..11989.01 rows=9070 width=104) (actual time=25.006..26.737 rows=9498 loops=1)\n        Buffers: shared hit=6065 read=1767\n        ->  Limit  (cost=11694.25..11875.63 rows=9070 width=36) (actual time=25.005..26.307 rows=9498 loops=1)\n              Buffers: shared hit=6065 read=1767\n              ->  WindowAgg  (cost=11694.25..11875.63 rows=9070 width=36) (actual time=25.004..26.010 rows=9498 loops=1)\n                    Buffers: shared hit=6065 read=1767\n                    ->  Sort  (cost=11694.23..11716.91 rows=9070 width=20) (actual time=25.000..25.186 rows=9498 loops=1)\n                          Sort Key: o.stage_id, o.id\n                          Sort Method: quicksort  Memory: 756kB\n                          Buffers: shared hit=6065 read=1767\n                          ->  Bitmap Heap Scan on opportunities o  (cost=2641.80..11098.02 rows=9070 width=20) (actual time=19.626..24.423 rows=9498 loops=1)\n                                Recheck Cond: ((workspace_id = '2'::bigint) AND (stage_id = ANY ('{14}'::bigint[])))\n                                Filter: ((status = ANY ('{open}'::text[])) AND (created_at >= '2026-08-15 00:00:00+00'::timestamp with time zone))\n                                Rows Removed by Filter: 50695\n                                Heap Blocks: exact=7298\n                                Buffers: shared hit=6065 read=1767\n                                ->  Bitmap Index Scan on opp_ws_stage_id  (cost=0.00..2639.53 rows=57911 width=0) (actual time=6.503..6.503 rows=60193 loops=1)\n                                      Index Cond: ((workspace_id = '2'::bigint) AND (stage_id = ANY ('{14}'::bigint[])))\n                                      Buffers: shared hit=1 read=533\nPlanning Time: 0.053 ms\nTrigger for constraint bulk_job_items_job_id_fkey: time=15.158 calls=9498\nExecution Time: 50.585 ms",
+  "db": {
+    "wal_bytes": 6912256,
+    "hot": {
+      "opportunities": {
+        "updates": 0,
+        "hot_ratio": null
+      },
+      "bulk_jobs": {
+        "updates": 0,
+        "hot_ratio": null
+      },
+      "bulk_job_items": {
+        "updates": 0,
+        "hot_ratio": null
+      },
+      "stage_transitions": {
+        "updates": 0,
+        "hot_ratio": null
+      }
+    },
+    "activity": {
+      "samples": 2,
+      "peakConnections": {
+        "bsm-api": 4,
+        "bsm-api-submission": 2,
+        "bsm-worker": 0
+      },
+      "waits": {
+        "Lock": 0,
+        "LWLock": 0,
+        "IO": 0,
+        "Client": 0,
+        "IPC": 0,
+        "CPU/none": 2
+      },
+      "activeBackends": 2
+    },
+    "changed_workspaces": [],
+    "unexpected_changes": [],
+    "stage_arithmetic_mismatches": [],
+    "invariant_violations": [],
+    "jobs_not_terminal": 4
+  },
+  "passed": true
+}
