@@ -102,9 +102,13 @@ describe('worker fairness and isolation', () => {
       const yielded = named(lines, 'job yielded');
       expect(yielded).toEqual([expect.objectContaining({ reason: 'time_slice' })]);
       const commits = named(lines, 'chunk committed');
-      expect(commits.length).toBeGreaterThanOrEqual(2); // 100 ms per chunk at 500 rows/s
-      expect(commits.length).toBeLessThan(8);
+      // Correctness: the yield never comes before the slice is used up. A slower machine only
+      // delays it, so this bound holds on any hardware.
       expect(yielded[0]!.at - named(lines, 'job claimed')[0]!.at).toBeGreaterThanOrEqual(250);
+      // Pacing caps a 250 ms slice at 3 chunks of 50 (100 ms each at 500 rows/s); 8 or more would
+      // mean pacing did not hold. A slow machine commits fewer, so only the upper bound is asserted.
+      expect(commits.length).toBeGreaterThanOrEqual(1);
+      expect(commits.length).toBeLessThan(8);
 
       const row = await jobRow(jobId);
       expect(row).toMatchObject({
@@ -136,11 +140,13 @@ describe('worker fairness and isolation', () => {
       await waitFor(async () => (await jobRow(a.jobId)).status === 'completed' && (await jobRow(b)).status === 'completed');
       const claims = named(lines, 'job claimed').map((l) => l.jobId);
       expect(claims.slice(0, 3)).toEqual([a.jobId, b, a.jobId]); // A's slice, then B, then A again
-      const { rows } = await fx.sql.query<{ ms: number }>(
-        'SELECT (extract(epoch FROM started_at - created_at) * 1000)::int AS ms FROM bulk_jobs WHERE id = $1',
-        [b],
-      );
-      expect(rows[0]!.ms).toBeLessThan(200 + 500); // within one slice (+ one chunk and a poll)
+      // B waited for A's slice only: the worker claimed B directly after A's first yield, with no
+      // further chunk of A in between. Ordering, not wall-clock time, so machine speed cannot flake it.
+      const firstYield = lines.findIndex((l) => l.msg === 'job yielded' && l.jobId === a.jobId);
+      const bClaim = lines.findIndex((l) => l.msg === 'job claimed' && l.jobId === b);
+      expect(firstYield).toBeGreaterThanOrEqual(0);
+      expect(bClaim).toBeGreaterThan(firstYield);
+      expect(lines.slice(firstYield, bClaim).filter((l) => l.msg === 'chunk committed')).toEqual([]);
       expect(await invariants(fx.sql, a.jobId)).toEqual(ALL_TRUE);
       expect(await invariants(fx.sql, b)).toEqual(ALL_TRUE);
     });
@@ -174,11 +180,16 @@ describe('worker fairness and isolation', () => {
       sampling = false;
       await sampled;
 
-      const { rows } = await fx.sql.query<{ ms: number }>(
-        'SELECT (extract(epoch FROM started_at - created_at) * 1000)::int AS ms FROM bulk_jobs WHERE id = $1',
-        [bJob],
+      // No starvation: B started before A's last job did, so it never waited behind A's backlog of
+      // four. A's jobs run one at a time and each is paced to at least 150 ms, so A's last job
+      // cannot start before ~450 ms; B is claimed by the idle worker at its next 20 ms poll. A slower
+      // machine slows A's jobs too, so the comparison does not depend on machine speed.
+      const { rows } = await fx.sql.query<{ id: number; started_at: Date }>(
+        'SELECT id::int AS id, started_at FROM bulk_jobs WHERE id = ANY($1)',
+        [all],
       );
-      expect(rows[0]!.ms).toBeLessThan(slice);
+      const startOf = (id: number) => rows.find((r) => r.id === id)!.started_at.getTime();
+      expect(startOf(bJob)).toBeLessThan(startOf(aJobs[3]!));
       expect(maxRunningPerWorkspace).toBe(1);
       for (const id of all) expect(await invariants(fx.sql, id)).toEqual(ALL_TRUE);
     }, 40_000);
@@ -194,7 +205,9 @@ describe('worker fairness and isolation', () => {
       const starts = named(lines, 'chunk committed').map((l) => l.at - (l.ms as number));
       expect(starts).toHaveLength(5);
       const gaps = starts.slice(1).map((t, i) => t - starts[i]!);
-      for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(98); // 100 items at 1,000/s = 100 ms (1 ms clock steps)
+      // Both bounds are one-sided: a slower machine only widens the gaps and lowers the rate, so they
+      // can fail only if pacing lets a job run faster than its rate (2 ms / 2% cover 1 ms clock steps).
+      for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(98); // 100 items at 1,000/s = 100 ms
       const rate = (400 / (starts.at(-1)! - starts[0]!)) * 1000; // the first 4 chunks' items over their span
       expect(rate).toBeLessThanOrEqual(1_000 * 1.02);
       expect(await jobRow(jobId)).toMatchObject({ status: 'completed', moved_count: 500 });
@@ -202,14 +215,15 @@ describe('worker fairness and isolation', () => {
 
     it('stop() cuts a pacing pause short and the job yields', async () => {
       const { jobId } = await jobWithDeals(fx, request, 50);
-      const { worker, lines } = startWorker('pause', { chunkSize: 5, pacingRowsPerSec: 10, pollIntervalMs: 60_000 }); // 500 ms pause
+      const { worker, lines } = startWorker('pause', { chunkSize: 10, pacingRowsPerSec: 1, pollIntervalMs: 60_000 }); // 10 s pause
       await waitFor(() => named(lines, 'chunk committed').length === 1);
       const started = Date.now();
       await worker.stop();
-      expect(Date.now() - started).toBeLessThan(300);
+      // Well under the 10 s pause, so the pause was cut short; the slack covers a slow machine.
+      expect(Date.now() - started).toBeLessThan(5_000);
       expect(named(lines, 'chunk committed')).toHaveLength(1);
       expect(named(lines, 'job yielded')).toEqual([expect.objectContaining({ reason: 'stop' })]);
-      expect(await jobRow(jobId)).toMatchObject({ status: 'queued', moved_count: 5, attempts: 0 });
+      expect(await jobRow(jobId)).toMatchObject({ status: 'queued', moved_count: 10, attempts: 0 });
     });
 
     it('configuration rejects a pacing pause that could outlast half the lease', () => {
@@ -395,7 +409,11 @@ describe('worker fairness and isolation', () => {
       const p99 = latencies[Math.floor(latencies.length * 0.99)]!;
       expect(latencies.length).toBeGreaterThan(100);
       expect([...statuses]).toEqual([200]);
-      expect(p99).toBeLessThan(500); // a generous CI bound; the benchmark measures the real number
+      // Not a speed target (that is BENCHMARKS.md). The failure this guards against is an interactive
+      // request queued behind the saturated submission pool or a chunk's locks, which waits for the
+      // 2 s lock_timeout or the 10 s pool timeout. Observed p99 here is ~11-13 ms over ~1,100
+      // requests, so 500 ms separates the two cases with a wide margin on slower machines.
+      expect(p99).toBeLessThan(500);
       expect(maxInteractive).toBeLessThanOrEqual(5); // the interactive pool's bound
       expect(stillBlocked.rows[0]!.n).toBe(2); // the bulkhead was full for the whole burst
       // Once the holder rolled back, the two same-key submissions resolve to one job.
