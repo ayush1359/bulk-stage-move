@@ -538,9 +538,15 @@ async function recoveryRun(admin: Client, signal: 'SIGKILL' | 'SIGTERM', pinned:
   });
   if (pinned) {
     // The chunk in flight at the signal: SIGKILL rolls it back (nothing beyond 30,500), SIGTERM
-    // lets it commit (exactly one more chunk, 31,000) before the job yields.
+    // lets it commit (exactly one more chunk, 31,000) before the job yields. Judged by the cursor
+    // the next owner was handed at its claim, which is the state at the handover. A read after
+    // the session ended can race with that next owner's first chunk after a SIGTERM yield, since
+    // there is no lease wait.
+    const handover = logs
+      .filter((l) => l.jobId === v.job.id && l.msg === 'job claimed')
+      .sort((a, b) => a.time.localeCompare(b.time))[1];
     checks.in_flight_chunk_as_documented =
-      v.before.moved_count === PIN_SEQ - 1 && v.afterSignal.moved_count === (signal === 'SIGKILL' ? PIN_SEQ - 1 : PIN_SEQ - 1 + 500);
+      v.before.moved_count === PIN_SEQ - 1 && handover?.cursorSeq === (signal === 'SIGKILL' ? PIN_SEQ - 1 : PIN_SEQ - 1 + 500);
   }
   return {
     variant: `${signal.toLowerCase()}${pinned ? '-mid-chunk' : ''}`,

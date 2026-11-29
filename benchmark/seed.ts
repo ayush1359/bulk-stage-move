@@ -58,8 +58,13 @@ async function main(): Promise<void> {
     const problems = [...verifyDataset(report, FULL_DATASET), ...targets.problems];
     const { rows } = await admin.query<{ size: string }>('SELECT pg_size_pretty(pg_database_size($1)) AS size', [TEMPLATE_DB]);
     const output = { seed: DATASET_SEED, timings, size: rows[0]!.size, report, targets: targets.counts, problems };
-    await mkdir('benchmark/results', { recursive: true });
-    await writeFile('benchmark/results/dataset.json', `${JSON.stringify(output, null, 2)}\n`);
+    // dataset.json records a generation (with its timings). Verifying an existing template prints
+    // the same report but leaves that record alone, so routine `make bench-*` runs don't rewrite it.
+    const generated = Object.keys(timings).length > 0;
+    if (generated) {
+      await mkdir('benchmark/results', { recursive: true });
+      await writeFile('benchmark/results/dataset.json', `${JSON.stringify(output, null, 2)}\n`);
+    }
     console.log(JSON.stringify({ ...output, report: { ...report, workspaces: report.workspaces.map((w) => `${w.name}: ${w.opportunities}`) } }, null, 2));
     if (problems.length > 0) {
       console.error(`dataset does NOT match its specification:\n  ${problems.join('\n  ')}`);
