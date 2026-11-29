@@ -1,7 +1,8 @@
 import { Errors } from '../api/errors';
-import { intField, isPlainObject, type Issues, rejectUnknown, throwIfIssues } from '../api/validation';
+import { intField, isPlainObject, type Issues, queryInt, rejectUnknown, throwIfIssues } from '../api/validation';
 import { OPPORTUNITY_STATUSES, type OpportunityStatus } from '../opportunities/opportunities.repository';
 import { type CanonicalValue } from './canonical';
+import { type ItemStatus } from './job-progress.repository';
 
 /**
  * Parsing for POST /bulk-moves (Section 4, "Bulk request and validation"). Produces the
@@ -186,4 +187,28 @@ function optionalTimestamp(raw: Record<string, unknown>, key: string, issues: Is
       'must be an ISO-8601 date-time with an offset, e.g. 2025-06-01T00:00:00Z (at most millisecond precision)';
   }
   return parsed;
+}
+
+/** GET /bulk-moves/:job_id/items: ?limit is 1–500 (Section 4); the default is ours. */
+export const ITEMS_PAGE_LIMIT = { default: 100, min: 1, max: 500 } as const;
+const ITEM_STATUSES: readonly ItemStatus[] = ['pending', 'moved', 'skipped', 'failed'];
+
+export function parseItemsQuery(query: Record<string, unknown>): {
+  limit: number;
+  afterSeq: number;
+  status: ItemStatus | null;
+} {
+  const issues: Issues = {};
+  rejectUnknown(query, ['limit', 'after_seq', 'status'], issues);
+  const limit = queryInt(query, 'limit', ITEMS_PAGE_LIMIT, issues) ?? ITEMS_PAGE_LIMIT.default;
+  const afterSeq = queryInt(query, 'after_seq', { min: 1, max: Number.MAX_SAFE_INTEGER }, issues) ?? 0;
+  let status: ItemStatus | null = null;
+  const raw = query.status;
+  if (raw !== undefined) {
+    const match = ITEM_STATUSES.find((s) => s === raw);
+    if (match) status = match;
+    else issues.status = `must be one of ${ITEM_STATUSES.join(', ')}`;
+  }
+  throwIfIssues(issues);
+  return { limit, afterSeq, status };
 }

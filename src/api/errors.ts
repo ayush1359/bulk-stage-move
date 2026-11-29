@@ -36,6 +36,7 @@ export const Errors = {
     new ApiError(404, 'opportunity_not_found', 'The opportunity does not exist in this workspace.'),
   stageNotFound: () =>
     new ApiError(404, 'stage_not_found', 'The stage does not exist in this workspace.'),
+  jobNotFound: () => new ApiError(404, 'job_not_found', 'The bulk move job does not exist in this workspace.'),
   busyRetry: () =>
     new ApiError(503, 'busy_retry', 'The opportunity is locked by another operation. Retry shortly.'),
   missingIdempotencyKey: () =>

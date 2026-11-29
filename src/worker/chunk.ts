@@ -364,7 +364,12 @@ async function recordFailedItems(
   return failures.length;
 }
 
-/** (f) Counters and cursor, in the same transaction as the outcomes they count (I12, I13). */
+/**
+ * (f) Counters and cursor, in the same transaction as the outcomes they count (I12, I13).
+ * A committed chunk also clears last_error: from here on last_error describes only the failure
+ * behind a pending job-level retry (health `retrying`, Section 9), and the reduced chunk size it
+ * carries lasts until the first chunk commits; the slice after that runs at the configured size.
+ */
 async function recordProgress(
   tx: Queryable,
   job: FencedJob,
@@ -377,7 +382,8 @@ async function recordProgress(
             skipped_count = skipped_count + $4,
             failed_count = failed_count + $5,
             cursor_seq = GREATEST(cursor_seq, $6),
-            last_progress_at = now()
+            last_progress_at = now(),
+            last_error = NULL
       WHERE id = $1 AND lease_token = $2 AND status = 'running'`,
     [job.jobId, job.leaseToken, outcome.moved, outcome.skipped, outcome.failed, lastSeq],
   );
@@ -392,7 +398,7 @@ async function recordProgress(
 async function completeOrRescan(tx: Queryable, job: FencedJob): Promise<ChunkResult> {
   const completed = await tx.query(
     `UPDATE bulk_jobs
-        SET status = 'completed', finished_at = now(), lease_token = NULL, lease_expires_at = NULL
+        SET status = 'completed', finished_at = now(), lease_token = NULL, lease_owner = NULL, lease_expires_at = NULL
       WHERE id = $1 AND lease_token = $2 AND status = 'running'
         AND NOT EXISTS (SELECT 1 FROM bulk_job_items WHERE job_id = $1 AND status = 'pending')`,
     [job.jobId, job.leaseToken],

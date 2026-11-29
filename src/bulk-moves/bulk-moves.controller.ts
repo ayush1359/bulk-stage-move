@@ -1,8 +1,10 @@
-import { Body, Controller, Headers, HttpCode, Post, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { parsePathId } from '../api/validation';
 import { WorkspaceGuard, WorkspaceId } from '../workspaces/workspace.guard';
 import { type JobHandle } from './bulk-moves.repository';
-import { parseBulkMoveRequest, parseIdempotencyKey } from './bulk-moves.requests';
+import { parseBulkMoveRequest, parseIdempotencyKey, parseItemsQuery } from './bulk-moves.requests';
 import { BulkMovesService } from './bulk-moves.service';
+import { type ItemsPage, JobProgressService, type ProgressResponse } from './job-progress.service';
 
 export interface JobHandleResponse {
   job_id: number;
@@ -15,11 +17,14 @@ export interface JobHandleResponse {
 @Controller('bulk-moves')
 @UseGuards(WorkspaceGuard)
 export class BulkMovesController {
-  constructor(private readonly bulkMoves: BulkMovesService) {}
+  constructor(
+    private readonly bulkMoves: BulkMovesService,
+    private readonly jobs: JobProgressService,
+  ) {}
 
   /**
    * 202 only after the submission transaction committed (or, for a replay, the job's current
-   * state with Idempotent-Replayed: true). The links name endpoints that arrive in M7.
+   * state with Idempotent-Replayed: true).
    */
   @Post()
   @HttpCode(202)
@@ -40,5 +45,21 @@ export class BulkMovesController {
       created_at: job.created_at,
       links: { self: `/bulk-moves/${job.id}`, items: `/bulk-moves/${job.id}/items` },
     };
+  }
+
+  /** Progress and derived health, from committed state only (Sections 4 and 9). */
+  @Get(':job_id')
+  progress(@WorkspaceId() workspaceId: number, @Param('job_id') jobId: string): Promise<ProgressResponse> {
+    return this.jobs.progress(workspaceId, parsePathId(jobId, 'job_id'));
+  }
+
+  /** Item outcomes, one keyset page at a time in seq order. */
+  @Get(':job_id/items')
+  items(
+    @WorkspaceId() workspaceId: number,
+    @Param('job_id') jobId: string,
+    @Query() query: Record<string, unknown>,
+  ): Promise<ItemsPage> {
+    return this.jobs.items(workspaceId, parsePathId(jobId, 'job_id'), parseItemsQuery(query));
   }
 }

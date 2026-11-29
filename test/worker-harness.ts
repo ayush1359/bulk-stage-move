@@ -37,7 +37,7 @@ export async function submitJob(
  */
 export async function parkActiveJobs(sql: Client): Promise<void> {
   await sql.query(
-    `UPDATE bulk_jobs SET status = 'failed', finished_at = now(), lease_token = NULL, lease_expires_at = NULL
+    `UPDATE bulk_jobs SET status = 'failed', finished_at = now(), lease_token = NULL, lease_owner = NULL, lease_expires_at = NULL
       WHERE status IN ('queued', 'running')`,
   );
 }
@@ -137,16 +137,26 @@ export function gate(): { open: () => void; opened: Promise<void> } {
   return { open, opened };
 }
 
-/** One line the worker logged: its message and fields. */
-export type LoggedLine = Record<string, unknown> & { level: 'info' | 'warn' | 'error'; msg: string };
+/** One line the worker logged: its message and fields, and when (Date.now()) it was logged. */
+export type LoggedLine = Record<string, unknown> & { level: 'info' | 'warn' | 'error'; msg: string; at: number };
 
-/** A worker logger that records every line instead of printing it. */
-export function recordingLogger(instanceId: string): { logger: JsonLogger; lines: LoggedLine[] } {
+/**
+ * A worker logger that records every line instead of printing it. `onLine` runs synchronously as
+ * each line is logged, i.e. at that exact point of the worker's control flow.
+ */
+export function recordingLogger(
+  instanceId: string,
+  onLine: (line: LoggedLine) => void = () => undefined,
+): { logger: JsonLogger; lines: LoggedLine[] } {
   const logger = new JsonLogger('worker', instanceId, 'fatal');
   const lines: LoggedLine[] = [];
-  jest.spyOn(logger, 'info').mockImplementation((msg, fields) => void lines.push({ level: 'info', msg, ...fields }));
+  const record = (line: LoggedLine): void => {
+    lines.push(line);
+    onLine(line);
+  };
+  jest.spyOn(logger, 'info').mockImplementation((msg, fields) => record({ ...fields, level: 'info', msg, at: Date.now() }));
   const structured = (level: 'warn' | 'error') => (entry: unknown) =>
-    void lines.push({ level, msg: '', ...(entry as Record<string, unknown>) });
+    record({ msg: '', ...(entry as Record<string, unknown>), level, at: Date.now() });
   jest.spyOn(logger, 'warn').mockImplementation(structured('warn'));
   jest.spyOn(logger, 'error').mockImplementation(structured('error'));
   return { logger, lines };
@@ -166,8 +176,9 @@ const END_OF_SLICE = new Set([
 
 /**
  * One slice: a fresh JobWorker (its own pool, like a newly started replica) claims the due job,
- * runs it until it lets go of it, and stops. The poll interval is long, so it never claims twice.
- * Returns everything it logged.
+ * runs it until it lets go of it, and stops. stop() is requested from inside the logging call that
+ * ends the slice, before the loop can claim again (a yielded job is due at once), and the poll
+ * interval is long, so it never claims twice. Returns everything it logged.
  */
 export async function runSlice(
   databaseUrl: string,
@@ -176,8 +187,11 @@ export async function runSlice(
   hooks: ChunkHooks = {},
 ): Promise<LoggedLine[]> {
   const pool = workerPool(databaseUrl, workerId);
-  const { logger, lines } = recordingLogger(workerId);
-  const worker = new JobWorker(
+  let stopping: Promise<void> | undefined;
+  const { logger, lines } = recordingLogger(workerId, (line) => {
+    if (END_OF_SLICE.has(line.msg)) stopping ??= worker.stop();
+  });
+  const worker: JobWorker = new JobWorker(
     pool,
     { workerId, chunkSize: 500, leaseTtlMs: 30_000, ...settings, pollIntervalMs: 60_000 },
     logger,
@@ -190,7 +204,7 @@ export async function runSlice(
       if (Date.now() > deadline) throw new Error(`slice did not end; logged ${JSON.stringify(lines)}`);
       await new Promise((r) => setTimeout(r, 10));
     }
-    await worker.stop();
+    await stopping;
     return lines;
   } finally {
     await worker.stop();

@@ -156,7 +156,8 @@ describe('process entry points (dist/main.*.js)', () => {
           [jobId],
         ),
       );
-      expect(status.rows[0]).toEqual({ status: 'completed', moved: 120, owner: 'worker-e2e' });
+      // Completion clears the whole lease, owner included; the log above shows which worker it was.
+      expect(status.rows[0]).toEqual({ status: 'completed', moved: 120, owner: null });
       expect(proc.logs.filter((l) => l.msg === 'chunk committed').map((l) => l.moved)).toEqual([50, 50, 20]);
 
       proc.child.kill('SIGTERM');

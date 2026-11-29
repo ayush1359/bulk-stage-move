@@ -99,5 +99,20 @@ describe('running stack', () => {
     const [a, b] = (await Promise.all([first.json(), second.json()])) as { job_id: number; status: string }[];
     expect(b).toEqual(a);
     expect(a?.status).toBe('completed');
+
+    // Progress and items for that job, through the live API (read-only).
+    const headers = { 'x-workspace-id': String(acme.ws) };
+    const progress = await fetch(`${apiUrl}/bulk-moves/${a!.job_id}`, { headers });
+    expect(progress.status).toBe(200);
+    expect(await progress.json()).toMatchObject({
+      job_id: a!.job_id,
+      status: 'completed',
+      health: 'completed',
+      total: 0,
+      pending: 0,
+      percent_complete: 100,
+    });
+    const items = await fetch(`${apiUrl}/bulk-moves/${a!.job_id}/items`, { headers });
+    expect(await items.json()).toEqual({ data: [], next_cursor: null });
   });
 });

@@ -16,6 +16,18 @@ import {
 export interface WorkerSettings extends Omit<ChunkSettings, 'mode'> {
   workerId: string;
   pollIntervalMs: number;
+  /**
+   * Fairness (Section 10). After this long holding a job, the worker yields it (queued at now())
+   * at the next chunk boundary, so FIFO by available_at rotates jobs whenever they outnumber
+   * workers. Production sets 20s; omitted (tests only), a slice is unbounded.
+   */
+  timeSliceMs?: number;
+  /**
+   * Pacing (Section 10): after each committed chunk of n items, sleep max(0, n / rate − elapsed),
+   * so one job processes at most this many items per second. Production sets 2,000; omitted
+   * (tests only), chunks run back to back.
+   */
+  pacingRowsPerSec?: number;
 }
 
 /** A chunk that rolled back after stop() and was deliberately not run again: the job yields. */
@@ -35,6 +47,9 @@ type Context = Record<string, unknown>;
  * - Any other failure ends the slice: the job is requeued with backoff (one more attempt), or
  *   failed once attempts would exceed MAX_ATTEMPTS, or failed at once if its destination is invalid.
  * - stop() (SIGTERM) lets the chunk in flight finish, starts no other, and yields the job.
+ *
+ * Fairness (Section 10): each committed chunk is paced to the row rate, and once the time slice
+ * is used up the job yields at the next chunk boundary through the same token-guarded write.
  *
  * Every write that ends the lease is token-guarded; if the lease was lost it writes nothing. If such
  * a write itself fails (e.g. the database is down), the job stays running and lease expiry recovers it.
@@ -105,7 +120,9 @@ export class JobWorker {
       return;
     }
 
+    const sliceStarted = Date.now();
     while (!this.stopping) {
+      const chunkStarted = Date.now();
       let step: ChunkStep;
       try {
         step = await this.runChunk(job, chunkSize, context);
@@ -115,12 +132,14 @@ export class JobWorker {
       }
 
       switch (step.kind) {
-        case 'progressed':
         case 'interrupted':
           continue;
+        case 'progressed':
+          await this.pace(step.outcome.moved + step.outcome.skipped + step.outcome.failed, chunkStarted);
+          break;
         case 'rescan':
           this.logger.info('cursor reset: pending items found behind it', context, 'Worker');
-          continue;
+          break;
         case 'completed':
           this.logger.info('job completed', context, 'Worker');
           return;
@@ -128,8 +147,23 @@ export class JobWorker {
           this.logger.info('lease lost; stopped without writing', context, 'Worker');
           return;
       }
+
+      // Between chunks: nothing is in flight, so the slice can end here.
+      const timeSliceMs = this.settings.timeSliceMs;
+      if (timeSliceMs !== undefined && Date.now() - sliceStarted >= timeSliceMs && !this.stopping) {
+        await this.endLease('job yielded', { ...context, reason: 'time_slice' }, () => yieldJob(this.pool, job));
+        return;
+      }
     }
-    await this.endLease('job yielded', context, () => yieldJob(this.pool, job));
+    await this.endLease('job yielded', { ...context, reason: 'stop' }, () => yieldJob(this.pool, job));
+  }
+
+  /** Holds the job to its row rate. stop() cuts the pause short; the job then yields. */
+  private async pace(rows: number, chunkStarted: number): Promise<void> {
+    const rate = this.settings.pacingRowsPerSec;
+    if (rate === undefined || this.stopping) return;
+    const pauseMs = (rows / rate) * 1000 - (Date.now() - chunkStarted);
+    if (pauseMs > 0) await this.sleep(pauseMs);
   }
 
   /**

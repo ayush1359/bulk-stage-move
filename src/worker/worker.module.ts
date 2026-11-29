@@ -40,6 +40,8 @@ export class WorkerRuntime implements OnApplicationBootstrap, BeforeApplicationS
         chunkSize: this.config.worker.chunkSize,
         leaseTtlMs: this.config.worker.leaseTtlMs,
         pollIntervalMs: this.config.worker.pollIntervalMs,
+        timeSliceMs: this.config.worker.timeSliceMs,
+        pacingRowsPerSec: this.config.worker.pacingRowsPerSec,
       },
       this.logger,
     );

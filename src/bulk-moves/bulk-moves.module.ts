@@ -7,6 +7,7 @@ import { createPool } from '../database/database';
 import { WorkspaceGuard } from '../workspaces/workspace.guard';
 import { BulkMovesController } from './bulk-moves.controller';
 import { BulkMovesService, SUBMISSION_POOL } from './bulk-moves.service';
+import { JobProgressService } from './job-progress.service';
 
 /**
  * Bulk submission with its own bounded pool (Section 10: API submission pool = 2). A burst of
@@ -17,6 +18,7 @@ import { BulkMovesService, SUBMISSION_POOL } from './bulk-moves.service';
   controllers: [BulkMovesController],
   providers: [
     BulkMovesService,
+    JobProgressService,
     WorkspaceGuard,
     {
       provide: SUBMISSION_POOL,

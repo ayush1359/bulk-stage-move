@@ -30,6 +30,10 @@ export interface AppConfig {
     leaseTtlMs: number;
     /** Pause between claim attempts when no job is available (Section 6: 1s). */
     pollIntervalMs: number;
+    /** A worker yields its job after holding it this long (Section 6/10: 20s). */
+    timeSliceMs: number;
+    /** Items per second per job (Section 6/10: 2,000, an initial assumption). */
+    pacingRowsPerSec: number;
   };
   migrationsDir: string;
 }
@@ -110,10 +114,20 @@ export function loadConfig(role: ProcessRole, env: Env = process.env): AppConfig
       chunkSize: int('WORKER_CHUNK_SIZE', 500, 1, 5_000),
       leaseTtlMs: int('WORKER_LEASE_TTL_MS', 30_000, 1_000, 600_000),
       pollIntervalMs: int('WORKER_POLL_INTERVAL_MS', 1_000, 10, 60_000),
+      timeSliceMs: int('WORKER_TIME_SLICE_MS', 20_000, 100, 600_000),
+      pacingRowsPerSec: int('WORKER_PACING_ROWS_PER_SEC', 2_000, 1, 1_000_000),
     },
     // Resolves to <repo>/migrations from both src/config (tests) and dist/config (built).
     migrationsDir: env.MIGRATIONS_DIR || resolve(__dirname, '../../migrations'),
   };
+
+  // The pacing pause after a full chunk must stay well inside the lease, which only a chunk renews.
+  const { chunkSize, pacingRowsPerSec, leaseTtlMs } = config.worker;
+  if ((chunkSize / pacingRowsPerSec) * 1000 > leaseTtlMs / 2) {
+    problems.push(
+      `WORKER_CHUNK_SIZE / WORKER_PACING_ROWS_PER_SEC (${chunkSize} / ${pacingRowsPerSec}) must pause less than half of WORKER_LEASE_TTL_MS (${leaseTtlMs})`,
+    );
+  }
 
   if (problems.length > 0) throw new ConfigError(problems);
   return config;

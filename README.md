@@ -4,12 +4,11 @@ An asynchronous, idempotent and resumable bulk stage move for up to 50,000 oppor
 built on NestJS and PostgreSQL. PostgreSQL is the only coordinator: it holds the data, the job
 queue, the checkpoints and the progress. There is no Redis, Kafka or scheduler.
 
-> **Status: milestone M6 (recovery and retries).** The Part 1 API, idempotent bulk submission
-> (`POST /bulk-moves`) and the worker are in place. Every job-state write is fenced by the lease
-> token (T3, T5, T7). Failures are classified: in-process retries for deadlocks, job-level retry
-> with backoff up to MAX_ATTEMPTS, row mode for a bad row, a smaller next slice after a timeout,
-> and a yield on SIGTERM. A real SIGKILL is recovered from (T6). Fairness (time slices, pacing)
-> and the progress and items endpoints arrive in M7.
+> **Status: milestone M7 (progress and isolation).** The Part 1 API, idempotent bulk submission,
+> progress with derived health (`GET /bulk-moves/:job_id`) and item inspection
+> (`GET /bulk-moves/:job_id/items`) are in place. The worker fences every job-state write, recovers
+> from crashes and failures (M6), and shares capacity fairly: 20s time slices, 2,000 rows/s pacing
+> and one running job per workspace (T11). The full seed and benchmarks arrive in M8.
 
 ## Prerequisites
 
@@ -146,6 +145,55 @@ added, and deals edited later keep their snapshotted `expected_version` and stag
 | `SUBMISSION_ACQUIRE_TIMEOUT_MS` | 10000 | Longest wait for a free submission connection |
 | `SUBMISSION_STATEMENT_TIMEOUT_MS` | 15000 | `statement_timeout` of the submission transaction (`lock_timeout` is 2s) |
 
+## Job progress (`GET /bulk-moves/:job_id`)
+
+```sh
+curl -s -H 'X-Workspace-Id: 1' localhost:3000/bulk-moves/1
+```
+
+One SELECT on the interactive pool, of committed rows only: a chunk in flight is invisible until it
+commits, and the read never waits for it. The job must belong to the header's workspace (else
+`404 job_not_found`).
+
+`{job_id, status, health, destination_stage_id, total, moved, skipped, failed, pending,
+percent_complete, rate_per_sec, attempts, created_at, started_at, last_progress_at,
+lease_expires_at, next_attempt_at, finished_at, last_error, blocked_by_job_id}`
+
+- `pending = total − moved − skipped − failed`; `percent_complete = (moved + skipped + failed) / total`
+  (100 for a zero-target job); `rate_per_sec = (moved + skipped + failed) / (last_progress_at − started_at)`.
+- `next_attempt_at` is `available_at` while a job-level retry is pending; `last_error` is
+  `{code, category, message}` of that failure, or of the failure that ended a failed job.
+- `blocked_by_job_id`: for a queued job, the running job of its workspace (one at most).
+
+**Health** is derived at read time, against the database clock, never stored. The first matching
+rule wins:
+
+| Health | Rule |
+|---|---|
+| `completed` / `failed` | The terminal status |
+| `stalled` | Running and the lease has expired: the worker is presumed dead; the next claim recovers it |
+| `stuck` | Not terminal and no progress for over 5 min (`coalesce(last_progress_at, created_at)`), except a queued job blocked by a healthy running job of its own workspace |
+| `progressing` | Running with a live lease |
+| `retrying` | Queued with `last_error` set: a job-level retry is pending (due or not) |
+| `waiting` | Queued otherwise (new or yielded); in line, or waiting for its workspace's slot |
+
+A committed chunk clears `last_error`, so a job that progressed and then yielded is `waiting`, not
+`retrying`. Two points Section 9 leaves open were settled with the owner: the blocker exception in
+`stuck`, and `progressing` covering a running job whose first chunk has not committed yet.
+
+## Job items (`GET /bulk-moves/:job_id/items`)
+
+```sh
+curl -s -H 'X-Workspace-Id: 1' 'localhost:3000/bulk-moves/1/items?status=skipped&limit=100'
+```
+
+`{data: [{seq, opportunity_id, status, reason, processed_at}], next_cursor}`, in `seq` order.
+`?status` (`pending`, `moved`, `skipped`, `failed`), `?after_seq` (the previous `next_cursor`) and
+`?limit` (1–500, default 100). Keyset pagination over the `(job_id, seq)` primary key, never
+OFFSET; `next_cursor` is null on the last page. `reason` is `modified_since_snapshot` or
+`not_found` for skipped items and the SQLSTATE for failed ones. `404 job_not_found` for a job of
+another workspace; `400 validation_failed` for a bad parameter.
+
 ## Worker
 
 Each replica (`docker compose` runs 2) has one connection and one loop. The loop claims a job,
@@ -199,10 +247,23 @@ relies only on polling.
 - **Smaller slices survive restarts:** `last_error` records `{message, code, category,
   chunk_size}`. At claim, a recorded `55P03`/`57014` makes the slice run at half of `chunk_size`
   (floor 50, never above the configured size), so the reduction applies to whichever worker claims
-  the job next. Repeated timeouts keep halving; any other recorded failure restores the configured size.
+  the job next. Repeated timeouts keep halving. A yield or a failed chunk keeps the reduction; the
+  first committed chunk clears `last_error`, so the slice after it runs at the configured size.
+- **Why 9 runs:** Section 6 counts `attempts` only for reclaims and job-level retries (a first
+  claim adds 0) and fails a job once `attempts > MAX_ATTEMPTS`; T6 expects `attempts = 1` after one
+  crash. So `MAX_ATTEMPTS = 8` allows 8 counted interruptions after the first run.
 - **SIGTERM:** the chunk in flight finishes (commits or rolls back), no other chunk starts, and the
   job yields: `queued`, `available_at = now()`, lease cleared, attempts unchanged. Another worker
-  claims it on its next poll instead of waiting for the lease.
+  claims it on its next poll instead of waiting for the lease. A pacing pause is cut short.
+- **Fairness (Section 10):** after each committed chunk of n items the worker sleeps
+  `max(0, n / rate − elapsed)` (2,000 rows/s per job). Once it has held a job for the time slice
+  (20s) it yields it at the next chunk boundary, through the same token-guarded write as SIGTERM.
+  The yield re-queues at `now()`, so FIFO by `available_at` rotates jobs across workspaces whenever
+  they outnumber workers; a job alone in the queue is simply claimed again. At most one job per
+  workspace runs at a time (`bj_one_running_per_ws`), and global bulk concurrency is the replica
+  count (2), set by deployment.
+- **Lease fields:** every exit from `running` (completion, yield, retry, failure) clears
+  `lease_token`, `lease_owner` and `lease_expires_at` together.
 - **Crash:** a killed worker's open transaction is rolled back by PostgreSQL when its session
   ends. The job stays `running` until the lease expires; the next claim takes it with a new
   token and `attempts + 1` and continues from the pending items. There is no reaper.
@@ -220,6 +281,11 @@ relies only on polling.
 | `WORKER_CHUNK_SIZE` | 500 | Items per chunk transaction |
 | `WORKER_LEASE_TTL_MS` | 30000 | Lease length, renewed at the start of every chunk |
 | `WORKER_POLL_INTERVAL_MS` | 1000 | Wait between claim attempts when there is no work |
+| `WORKER_TIME_SLICE_MS` | 20000 | How long a worker holds a job before yielding it |
+| `WORKER_PACING_ROWS_PER_SEC` | 2000 | Row rate per job; a full chunk's pause must stay under half the lease |
+
+Connections (Section 10): API interactive pool 5, API submission pool 2, worker 1 per replica, so
+9 in total with 2 replicas. Bulk work never uses an interactive connection.
 
 ## Seed
 
@@ -292,6 +358,9 @@ first.
 | `worker-concurrency.spec.ts` | T3 (stale worker A paused at `beforeFence`; B takes over; A's fence, retry-scheduling, failure, yield and progress writes all match 0 rows), T5 (`pg_terminate_backend` at `beforeCommit`: the chunk, counters, cursor and lease renewal roll back; a new owner completes the job), T7 (deals moved, renamed or deleted after the snapshot are skipped; a held row lock makes the CAS wait, re-check and skip), lock timeout on both write paths, statement timeout, `SET LOCAL` scoping |
 | `worker-retry-policy.spec.ts` | The classification table row by row (class 23 only when attributed to a row step; 23503 job-fatal only on the destination FK), backoff values and cap, the 250 ms floor, jitter ranges, `attempts > 8`, chunk-size halving and its floor |
 | `worker-recovery.spec.ts` | A real deadlock retried in a new transaction; injected 40001 twice (recovered) and three times (job-level retry); a lost lease ends retries; a poison chunk retried 8 times with backoff, then `failed` with committed work kept; a reclaim past MAX_ATTEMPTS fails before running; row mode (bad item `failed` with its SQLSTATE, no transition, the rest moved; a lock timeout inside row mode still rolls back everything); the destination FK fails the job at once; `55P03` halving 200 → 100 → 50 → 50 across new workers, and `57014` halving |
+| `job-health.spec.ts` | Every health state, each precedence edge and boundary (5 min, lease expiring now), the blocker exception (healthy, stalled, stuck blocker) |
+| `job-progress.spec.ts` | Progress through a job's life (new, zero-target, claimed, between chunks, completed, partially failed, mixed outcomes, retry scheduled and due, yield after a retry); a read during a chunk in flight neither waits nor sees uncommitted work; health from real rows; `/items` (default and maximum page, a 1,200-item walk with no duplicate or gap, status filters, empty pages, the primary-key plan, every invalid parameter); workspace isolation and 404/400 cases |
+| `worker-fairness.spec.ts` | Time-slice yield (queued now, cursor kept, not an attempt, claimed at once by another worker); round-robin on one worker; T11 (2 workers, 4 jobs in A then 1 in B: B starts within one slice, never 2 running per workspace); pacing intervals and rate; stop() cutting a pause short; the pacing/lease config check; when the reduced chunk size resets; lease fields on every exit; T12 smoke (interactive p99 during a bulk job with the submission pool saturated, at most 5 interactive connections, 1 per worker) |
 | `worker-process-recovery.spec.ts` | Real processes: T6 (SIGKILL mid-chunk at 3,000 of 5,000; the transaction rolls back; a new worker resumes after the lease expires with `attempts = 1`, no duplicate), SIGTERM (chunk in flight commits, the job yields with attempts unchanged and is claimed at once), a reduced chunk size surviving a process restart |
 | `stack/stack.stack.ts` | The running stack: migrated, API healthy over the network, 2 workers each holding 1 connection, seeded workspaces served and isolated (read-only), a zero-target submission replayed across runs |
 
@@ -307,7 +376,8 @@ src/
   workspaces/                   X-Workspace-Id guard
   opportunities/                Part 1 endpoints: controller, service, SQL repository
   stages/                       stage lookups
-  bulk-moves/                   POST /bulk-moves: canonical hash, submission transaction, submission pool
+  bulk-moves/                   POST /bulk-moves (canonical hash, submission transaction, submission pool);
+                                GET progress with derived health (job-health.ts) and /items
   worker/                       claim, chunk transaction (set and row mode), failure classification,
                                 retry policy, lease-ending writes, job loop, worker module
   migrations/                   migration runner

@@ -53,7 +53,8 @@ export interface RecordedFailure {
  * half the size that timed out, down to MIN_CHUNK_SIZE. The size is derived from last_error, which
  * the retry write persisted, so the reduction survives a worker restart and applies whichever
  * worker claims the job next. Repeated timeouts keep halving; any other recorded failure (or none)
- * means the configured size. A yield does not touch last_error and so keeps the reduced size.
+ * means the configured size. A yield or a failed chunk keeps the reduced size; the first committed
+ * chunk clears last_error (chunk step (f)), so the slice after it runs at the configured size again.
  */
 export function sliceChunkSize(configured: number, lastError: RecordedFailure | null): number {
   if (!lastError || typeof lastError.code !== 'string' || !TIMEOUT_CODES.has(lastError.code)) return configured;
