@@ -1,15 +1,33 @@
-# Benchmarks (M8)
+# Benchmarks
 
-Every number below comes from a scripted run of `benchmark/run.ts` against a fresh copy of the
-same seeded dataset. Each configuration was run **3 times**; tables show **median [min–max]**
-over the runs (a single value means all runs agreed). Raw per-run output, including the
-`EXPLAIN (ANALYZE, BUFFERS)` of every target statement, is committed in
-[`benchmark/results/raw/`](benchmark/results/raw/), and the tables are regenerated from it by
-`make bench-report`.
+> **Read this first: one laptop, not production capacity.**
+>
+> - **Shared hardware:** every run was on a single Apple M3 Pro laptop. PostgreSQL, the API, the
+>   workers and the k6 load generator shared its CPUs, memory and SSD inside one Docker VM.
+> - **Not stopped:** idle containers from two unrelated projects were running.
+> - **Light load:** the interactive load was 50 req/s per workspace, which is light for this
+>   machine. No run found the point where bulk work starts to hurt interactive traffic.
+>
+> The numbers below are what happened on that machine. They support comparisons between
+> configurations and show correctness under failure. They are **not** throughput or latency
+> guarantees for any production deployment.
 
-**What this is and is not.** It is a laptop benchmark: the database, API, workers and the load
-generator share one machine. The results show relative effects (chunk size, workers, pacing,
-same- vs cross-workspace) and correctness under failure. They are not production capacity.
+Every number comes from a scripted run of `benchmark/run.ts` against a fresh copy of the same
+seeded dataset. Each configuration ran **3 times**, and tables show **median [min–max]** over the
+runs; a single value means all runs agreed. All 96 runs passed every correctness check. Raw
+per-run output, including the `EXPLAIN (ANALYZE, BUFFERS)` of every target statement, is in
+[`benchmark/results/raw/`](benchmark/results/raw/). `make bench-report` regenerates every
+result table from it, and the output matches this document.
+
+**How to read the results.** The text keeps four kinds of statement apart:
+
+- **Observed:** a value in a results table, measured on the laptop.
+- **Comparison:** a difference between two configurations measured on the same machine in the
+  same session, such as chunk 100 versus chunk 2,000. These carry over better than absolute
+  values do, though not necessarily to other hardware or heavier load.
+- **Interpretation:** an explanation of an observation that was not tested separately. These are
+  marked *hypothesis* where the data does not settle them.
+- **Not measured:** anything about production, listed in [Not measured](#not-measured).
 
 ## Environment
 
@@ -18,7 +36,7 @@ same- vs cross-workspace) and correctness under failure. They are not production
 | Machine | Apple M3 Pro, 11 cores, 18 GiB RAM, internal SSD (Apple Fabric), macOS 26.6.2 |
 | Docker | OrbStack 29.8.2. One Linux VM with 11 CPUs and 8.8 GiB; no per-container limits |
 | PostgreSQL | 17.12 (`postgres:17-alpine`), image defaults: `shared_buffers` 128 MB, `max_wal_size` 1 GB, `synchronous_commit` on, `work_mem` 4 MB, autovacuum on, `max_connections` 100 |
-| Application | The production image (`bulk-stage-move:local`, Node v24.22.3) at commit `8bdc9f8` (M7), through docker compose |
+| Application | The production image (`bulk-stage-move:local`, Node v24.22.3) built from commit `8bdc9f8`, through docker compose. No application code has changed since (`git diff 8bdc9f8 -- src migrations Dockerfile docker-compose.yml` is empty) |
 | Topology | API ×1 (interactive pool 5, submission pool 2), worker ×2 (1 connection each) unless a run varies it |
 | Load generator | k6 2.4.0 (`grafana/k6@sha256:3d8e5c7f…`), `constant-arrival-rate` (an open model), in a container on the same network and machine |
 | Harness | Node v24.18.0 on the host (`benchmark/`, built to `dist-bench/`) |
@@ -66,15 +84,16 @@ Before every run, each is re-counted with the submission's own SQL, and its plan
 
 All three move to W1's stage 12. The full window ends at the `created_at` of the 50,001st match,
 which is exact because W1's timestamps are distinct. The materialization plan for the full target
-is a bitmap scan of `opp_ws_stage_id` plus a sort of the 50,000 rows. The statement takes
-about 166 ms, 76 ms of which is the items-to-job FK trigger.
+is a bitmap scan of `opp_ws_stage_id` plus a sort of the 50,000 rows. In the three B2 runs, the
+statement took 166, 263 and 165 ms. The items-to-job FK trigger accounted for 76, 162 and 80 ms
+of that, about half each time.
 
 ## Method
 
 - **Same starting state:** every run recreates `bsm_bench` from the seeded template (a file copy,
   under 0.5 s), restarts the API and workers with the run's configuration, and takes a checkpoint.
 - **Warm-up:** 5 s of read-only interactive traffic (no moves, so the data is still identical).
-- **Interactive workload** (Section 14): 70% `GET /stages/:id/opportunities?limit=50&after_id=…`
+- **Interactive workload** (the architecture's Section 14): 70% `GET /stages/:id/opportunities?limit=50&after_id=…`
   and 30% `POST /opportunities/:id/move`. Stages and deals are drawn at random: the deals from a
   fixed 5,000-deal sample of the workspace (W2 has only 3,500, all of them), the stages from all of
   its stages. The rate is 50 req/s per loaded workspace.
@@ -97,24 +116,31 @@ about 166 ms, 76 ms of which is the items-to-job FK trigger.
     untouched.
   - Stage-count arithmetic: for every stage, the count after minus the count before equals the
     transitions into it minus those out of it.
-  - No job left queued or running.
+  - No job left queued or running. The exception is the submission-latency runs, which stop the
+    workers so that jobs stay queued by design; there, only the invariants and the stage
+    arithmetic decide.
 
   Any failure marks the run failed, and `make` exits non-zero.
 
-**Numbering.** These scenarios follow the M8 brief. The architecture's Section 14 numbers them
-differently; all of its experiments are covered:
+## Scenarios
 
-| Here | Section 14 |
-|---|---|
-| B1 interactive baseline | B3/B4 "without B1 running" |
-| B2 50k bulk move | B1 (wall clock split, rows/s, chunk p50/p95, WAL, HOT) |
-| B2 submission latency | B2 (~1k/10k/50k; idle, under load, 2 and 4 concurrent) |
-| B3 same-workspace | B3 |
-| B4 cross-workspace | B4 |
-| B5 chunk-size sweep | B5 |
-| B6 worker sweep, pacing on/off | B6 |
-| B7 SIGKILL, B8 SIGTERM | B7 |
-| Correctness after every run | B8 |
+| Scenario | Question | Configuration | Architecture Section 14 |
+|---|---|---|---|
+| B1 interactive baseline | Interactive latency with no bulk work | Load on W1, then on W2; no job | B3/B4 "without B1 running" |
+| B2 50k bulk move | Execution time, throughput, chunk cost, WAL, HOT | W1 `full` target alone | B1 |
+| B2 submission latency | How long `POST /bulk-moves` takes, separately from execution | small / medium / full; idle, under load, 2 and 4 concurrent; workers stopped | B2 |
+| B3 same-workspace | Does a job hurt its own workspace's interactive traffic? | Load on W1 while W1's 50k job runs | B3 |
+| B4 cross-workspace | Does a job hurt another workspace? | Load on W2 while W1's 50k job runs | B4 |
+| B5 chunk-size sweep | Effect of chunk size on chunk duration, throughput and latency | Chunk 100, 250, 500, 1000, 2000; load on W1 and W2 | B5 |
+| B6 worker sweep | Effect of the worker count and of pacing | 1, 2, 4 workers × pacing on/off; 5 jobs (65,500 deals); load on W2 | B6 |
+| B7 SIGKILL | Crash recovery through lease expiry | Kill a worker at 30,000 moved | B7 |
+| B8 SIGTERM | Graceful shutdown and yield | Signal a worker at 30,000 moved | B7 |
+| After every run | Correctness | Invariant checks, workspace hashes, stage-count arithmetic | B8 |
+
+The scenario numbers follow the M8 brief. The architecture document (the frozen design baseline,
+not included in this repository) numbers the same
+experiments differently, as the last column shows; all of them are covered. "Pacing off" is run
+as 1,000,000 rows/s, because the configuration does not accept 0.
 
 ## Reproduce
 
@@ -132,13 +158,25 @@ make bench-b5              # chunk sizes 100, 250, 500, 1000, 2000 (load on W1 a
 make bench-b6              # 1, 2, 4 workers × pacing on/off
 make bench-b7              # SIGKILL at 30,000 moved (as it lands, and pinned mid-chunk)
 make bench-b8              # SIGTERM at 30,000 moved (as it lands, and pinned mid-chunk)
-make bench-all             # all of the above (about 70 minutes)
+make bench-all             # all of the above (about an hour with REPS=3)
 make bench-report          # regenerate the tables below from benchmark/results/raw
 make bench-verify          # invariant checks on bsm_bench; exits 1 on a violation
 make bench-reset           # recreate bsm_bench from the template
 make bench-reset-dataset   # rebuild the template from the seed
 make bench-down            # stop the benchmark stack (make bench-destroy also deletes its volume)
 ```
+
+Destructive steps (`bench-reset`, `bench-reset-dataset`, and the per-run recreate) refuse any
+database whose name is not `bsm_bench` or `bsm_bench_*`.
+
+**Result files**, all in `benchmark/results/`:
+
+| File | Contents |
+|---|---|
+| `raw/<scenario>--<variant>--r<rep>.json` | One file per run (96): configuration, plans, job timings and chunk statistics, k6 latencies inside the window, database measurements, every check, `passed` |
+| `raw/environment-<ms>.json` | Hardware, OS, Docker, PostgreSQL version and settings, Node versions, load generator and git commit, one per invocation (4). `git_commit` is the HEAD at run time, `8bdc9f8`. The harness was then uncommitted work, committed afterwards as `166a52e` |
+| `dataset.json` | Dataset fingerprint, per-workspace distribution, generation timings, target counts |
+| `summary.md` | The result tables, generated by `make bench-report` |
 
 ## Results
 
@@ -247,110 +285,156 @@ waits for the exit.
 
 ## Interpretation
 
+Each paragraph separates what was **observed** from how it is **interpreted**. Every observed value
+is in the tables above or in the raw files.
+
 **B2: the 50k move.**
-- **Throughput:** 25.2 s of execution at 1,983 rows/s. That is the 2,000 rows/s pacing target,
-  less the per-chunk overhead.
-- **Chunks:** 100 of them, p50 47 ms and p95 54 ms. The worker spends about 19% of the time inside
-  chunk transactions and the rest in pacing pauses.
-- **Timeline:**
-  - Submission: 178 ms to the 202.
-  - Queue wait: 0.8 s (the 1 s poll interval).
-  - First committed chunk: 0.86 s after the job was created.
-  - Completion: 0.21 s after the last chunk (one pacing pause, then the full no-pending check).
-- **Time slice:** each run yields once at the 20 s slice and is reclaimed at once.
-- **WAL:** about 85 MB for 50,000 moves, about 1.7 KB per moved deal.
-- **HOT:** opportunities get no HOT updates, because `stage_id` is indexed (as Section 11
-  predicts). `bulk_jobs` updates are 98% HOT. Item updates are 5% HOT.
+- **Observed:**
+  - 25.2 s of execution at 1,983 rows/s.
+  - 100 chunks, p50 47 ms and p95 54 ms.
+  - Submission took 178 ms to the 202. The first claim came 0.8 s after creation, and the first
+    committed chunk 0.86 s after.
+  - The job completed 0.21 s after the last chunk.
+  - Each run yielded once at the 20 s time slice and was claimed again at once.
+  - WAL was about 85 MB, about 1.7 KB per moved deal.
+  - HOT ratios: 0% on opportunities, 98% on `bulk_jobs`, 5% on items.
+- **Interpretation:**
+  - Throughput is the 2,000 rows/s pacing target, less per-chunk overhead.
+  - About 19% of execution is inside chunk transactions (100 × 47 ms of 25.2 s); the rest is
+    pacing pauses.
+  - The queue wait is consistent with the 1 s poll interval, since no worker listens for NOTIFY.
+  - Opportunities get no HOT updates because `stage_id` is indexed, as the architecture's index analysis (Section 11) predicts.
 
 **B2: submission.**
-- **Idle:** 33 ms, 58 ms and 176 ms for about 1k, 10k and 50k targets.
-- **Under interactive load:** 229 ms for 50k.
-- **Four concurrent submissions:** with a submission pool of 2, the third and fourth wait for a
-  connection, so the 50k p95 rises to 411 ms. That is the bulkhead working; no interactive
-  request was affected.
-- **Changed target counts:** under load, a few W1 deals had already been moved into or out of the
-  filter's stage before the snapshot (49,997 and 9,499 deals). The target set is the committed
-  state at submission, as designed.
+- **Observed:**
+  - Idle: 33 ms, 58 ms and 176 ms for about 1k, 10k and 50k targets.
+  - Under interactive load on W1: 229 ms for 50k.
+  - With 4 concurrent 50k submissions, p50 was 218 ms and p95 411 ms.
+  - Under load, the target counts were 49,997 and 9,499 instead of 50,000 and 9,498.
+- **Interpretation:**
+  - With a submission pool of 2, the third and fourth submissions wait for a connection, which
+    roughly doubles their latency.
+  - The concurrent modes ran without interactive load, so this scenario does not show what the
+    wait does to interactive traffic. The separate pool is meant to keep the two apart.
+  - The changed counts are interactive moves that happened before the snapshot. The target set is
+    the committed state at submission, as designed.
 
-**B3 vs B4: same-workspace vs cross-workspace impact.** Interactive tails barely moved while W1's
-50k job ran, in either workspace:
+**B3 vs B4: same-workspace vs cross-workspace impact.** Observed: interactive tails barely moved
+while W1's 50k job ran, in either workspace.
 
 | Load on | p99 with no job | p99 during the job | max with no job | max during the job |
 |---|---|---|---|---|
 | W1 (B3, same workspace) | 9.8 ms | 8.7 ms | 16 ms | 25 ms |
 | W2 (B4, cross-workspace) | 9.5 ms | 7.3 ms | 21 ms | 20 ms |
 
-- **Busy waits and errors:** no request got `503 busy_retry`, no chunk hit `lock_timeout`, and
-  there were no errors.
-- **Same-workspace contact is measurable in the outcomes:** the interactive moves touched 12–22 of
-  the job's 50,000 targets after the snapshot. Those items were skipped with
-  `modified_since_snapshot` (manual edits win), and the job still completed.
-- **The one visible same-workspace cost is the slightly higher max**, consistent with a move
-  occasionally waiting for a chunk that held its row.
+- **Observed:**
+  - No request got `503 busy_retry`, no chunk hit `lock_timeout`, and there were no errors.
+  - In B3, the interactive moves touched 12, 20 and 22 of the job's 50,000 targets after the
+    snapshot. Those items were skipped with `modified_since_snapshot`, and the job still
+    completed.
+- **Interpretation:**
+  - Manual edits won, as designed.
+  - *Hypothesis:* the higher same-workspace max (25 ms against 16 ms) is a move occasionally
+    waiting for a chunk that held its row. This was not traced per request.
+  - At 50 req/s, neither same-workspace nor cross-workspace load was measurably harmed. This says
+    nothing about heavier load.
 
 **B5: chunk size.**
-- **Throughput is set by pacing:** 1,926–1,994 rows/s for every size. Chunk 100 is the slowest,
-  because it has five times as many per-chunk costs as chunk 500.
-- **Chunk duration grows with size:** p50 14 ms at 100, up to 91 ms at 2,000.
-- **Interactive p95 rises with it in both workspaces:** W1 5.3 → 7.6 ms, W2 4.9 → 7.3 ms. W2 shares
-  no rows with W1, so this is shared CPU and WAL, not lock contention.
-- **p99 stays under 10 ms at every size.** No lock-timeout retries, no 503s, no sampled lock waits.
-- **Default unchanged:** at this load the differences are a few milliseconds, which does not
-  justify changing the default of 500.
+- **Observed:**
+  - Throughput was 1,926–1,994 rows/s for every size.
+  - Chunk p50 grew from 14 ms at 100 to 91 ms at 2,000.
+  - Interactive p95 rose with chunk size in both workspaces: W1 5.3 → 7.6 ms, W2 4.9 → 7.3 ms.
+  - Median p99 stayed under 10 ms at every size. Single runs reached 10.1–26.4 ms; the two
+    highest (23.3 and 26.4 ms) were at chunk 100.
+  - There were no lock-timeout retries, no 503s and no sampled lock waits.
+- **Interpretation:**
+  - Pacing sets the throughput. Chunk 100 is the slowest because it pays the per-chunk cost five
+    times as often as chunk 500.
+  - W2 shares no rows with W1 and no lock waits were seen, so the p95 rise is not row-lock
+    contention. *Hypothesis:* it is shared CPU and WAL; the two were not measured separately.
+  - The differences are a few milliseconds at this load, so the default of 500 is unchanged.
 
 **B6: workers and pacing.**
-- **Paced:** a second worker shortens the makespan from 32.2 s to 25.8–26.0 s. With one worker, the
-  W1 job shares that worker with the four small jobs through 20 s time slices, so its own
-  execution stretches to 31.8 s. A fourth worker adds nothing, because only five jobs exist and one
-  workspace runs one job at a time.
-- **Unpaced:** one job moves about 22,000 rows/s, and the whole 65,500-deal workload finishes in
-  2.6–3.2 s. More workers barely help (20.6k → 24.1k rows/s aggregate), because the 50k W1 job
-  dominates and runs on one worker by design (one running job per workspace).
-- **W2 latency:** p99 stayed at 5.9–7.4 ms in every configuration.
-- **Connections:** peak worker connections equal the replica count. API connections peaked at 5,
-  within the interactive pool's bound.
-- **Pacing:** it costs about 11 times the throughput at this load. The benchmark does not show
-  interactive harm from removing it at 50 req/s. Pacing protects the database under heavier,
-  concurrent workloads that this machine did not exercise, so the default is unchanged.
+- **Observed:**
+  - **Paced:** the makespan was 32.2 s with 1 worker, and 25.8–26.0 s with 2 or 4. With 1 worker,
+    W1's own execution was 31.8 s.
+  - **Unpaced:** one job ran at about 22,000 rows/s, and the 65,500-deal workload finished in
+    2.6–3.2 s; the aggregate was 20.6k–24.1k rows/s.
+  - W2 p99 was 5.9–7.4 ms (medians) in every configuration.
+  - Peak worker connections equalled the replica count, and API connections peaked at 5.
+- **Interpretation:**
+  - With 1 worker, W1's job shares the worker with the four small jobs through 20 s time slices.
+  - A fourth worker adds nothing, because only five jobs exist and one workspace runs one job at
+    a time.
+  - Unpaced, more workers barely help, because the 50k W1 job dominates and runs on one worker by
+    design.
+  - Pacing costs about 11 times the throughput at this load, and removing it showed no
+    interactive harm at 50 req/s. Pacing is meant to protect the database under heavier,
+    concurrent workloads, but that protection was **not measured** here. The default is unchanged
+    on design grounds, not on evidence from this benchmark.
 
 **B7: SIGKILL.**
-- **Recovery is lease expiry:** the job is taken over 29.6–30.3 s after the kill (the 30 s lease
-  plus at most one poll), with `attempts = 1`, and resumes at cursor 30,500.
-- **Cost:** total execution is 55.2 s against 25.2 s uninterrupted. The difference is the wait for
-  the lease.
-- **Mid-chunk:** the killed backend held an open transaction, with its lease renewal written and
-  chunk 62's compare-and-set waiting on the held row. Its session ended about 1.7 s later, when the
-  lock wait ended and PostgreSQL found the client gone. `moved_count` stayed at exactly 30,500:
-  the in-flight transaction rolled back.
-- **As it lands:** the kill arrived between chunks in all three runs, after one more chunk had
-  committed (30,500).
-- **No duplicates:** in both variants no deal was moved twice and no transition was duplicated.
-  The job completed 50,000/50,000, and every invariant held.
+- **Observed:**
+  - The job was taken over 29.6–30.3 s after the kill, with `attempts = 1`, and resumed.
+  - Total execution was 55.2 s, against 25.2 s uninterrupted.
+  - In the plain variant, the kill landed between chunks in all three runs, after one more chunk
+    had committed (30,500).
+  - In the mid-chunk variant, `moved_count` stayed at exactly 30,500 through the kill, and the
+    killed backend's session ended about 1.7 s after the signal.
+  - In every run, no deal was moved twice, no transition was duplicated, the job completed
+    50,000/50,000, and every invariant held.
+- **Interpretation:**
+  - Recovery is the 30 s lease plus at most one poll, and the extra execution time is that wait.
+  - In the mid-chunk variant, the in-flight transaction rolled back: its lease renewal was written
+    and chunk 62's compare-and-set was waiting on the held row.
+  - The session ended when that lock wait ended and PostgreSQL found the client gone.
 
 **B8: SIGTERM.**
-- **Graceful yield:** the job was queued again with its lease cleared and `attempts = 0`, and
-  another worker claimed it about 1 s after the signal (one poll interval). There was no lease
-  wait, and total execution (26.1 s) is close to the uninterrupted run.
-- **Mid-chunk:** the signalled worker finished the chunk it was in (30,500 → 31,000) and only then
-  yielded. Its log shows `stop requested`, `chunk committed`, then `job yielded` with reason `stop`.
-- **Correctness:** every run completed with every invariant true.
+- **Observed:**
+  - The job was queued again with its lease cleared and `attempts = 0`, and another worker
+    claimed it 1.0–1.6 s after the signal.
+  - Total execution was 26.1 s, against 25.2 s uninterrupted.
+  - In the mid-chunk variant, the signalled worker went from 30,500 to 31,000 before yielding. Its
+    log shows `stop requested`, `chunk committed`, then `job yielded` with reason `stop`.
+  - Every run completed with every invariant true.
+- **Interpretation:**
+  - A graceful stop costs one poll interval, not a lease expiry.
+  - The chunk in flight finishes before the job yields, as designed.
 
 ## Limitations
 
-- **One machine.** PostgreSQL, the API, the workers and k6 compete for the same 11 cores inside one
-  VM. Disk is a laptop SSD behind the VM's filesystem layer, with laptop fsync behaviour.
-- **Light interactive load.** 50 req/s per workspace, from the architecture, is a light load
-  for this hardware. The latencies show that bulk work does not hurt interactive traffic at this
-  rate, not where it starts to. No run found that point.
-- **Pacing hides most chunk-size and worker effects on throughput**, by design. The unpaced B6
-  runs show the raw rate (about 22,000 rows/s for one job), but they last only about 3 s. Their
-  latency windows hold about 110–140 requests per run, so their p99 rests on few samples.
-- **Wait events are sampled every 100 ms**, so short waits can be missed. "0 Lock waits" means
-  none was seen, not that none happened.
+- **One machine.** PostgreSQL, the API, the workers and k6 competed for the same 11 cores inside
+  one VM. The load generator's own CPU use is part of every latency measured. Disk is a laptop SSD
+  behind the VM's filesystem layer, with laptop fsync behaviour.
+- **Other containers.** Idle containers of two unrelated projects were running throughout (under
+  2% CPU each, about 2 GB RAM in total). They were not stopped.
+- **Light interactive load, no saturation point.** 50 req/s per workspace, from the architecture,
+  is light for this hardware. The results show that bulk work did not hurt interactive traffic at
+  this rate, not where it starts to. No run increased the load until something degraded.
+- **Pacing hides most chunk-size and worker effects on throughput**, by design.
+- **Short unpaced runs.** The unpaced B6 runs show the raw rate (about 22,000 rows/s for one job),
+  but they last only about 3 s. Their latency windows hold about 110–140 requests per run, so
+  their p99 rests on few samples.
+- **Coarse wait sampling.** Wait events were sampled every 100 ms, so short waits can be missed.
+  "0 Lock waits" means none was seen, not that none happened.
 - **The baseline is not a clean lower bound on this machine.** Interactive p50 was lower while a
-  bulk job ran (1.6 ms) than with no job (2.9 ms), consistently across runs. A likely cause is
-  CPU frequency and core scheduling on Apple silicon (an otherwise idle VM runs on slower cores);
-  this was not verified. Compare the tails (p95/p99/max), not the medians.
+  bulk job ran (1.6 ms) than with no job (2.9 ms), consistently across runs. *Hypothesis, not
+  verified:* CPU frequency and core scheduling on Apple silicon put an otherwise idle VM on slower
+  cores. Compare the tails (p95/p99/max), not the medians.
 - **WAL is measured cluster-wide**, so it includes the interactive moves of runs with load.
-- **Absolute numbers will differ elsewhere.** Docker Desktop, Linux on bare metal, or cloud disks
-  would all give different results.
+- **Three repetitions per configuration** give a range, not a confidence interval.
+
+## Not measured
+
+None of the following was tested. The results above should not be read as evidence about them:
+
+- Throughput or latency on production hardware, cloud disks, or a database on another host with
+  real network round trips.
+- Interactive load beyond 50 req/s per workspace, more than two loaded workspaces, or the load at
+  which bulk work starts to degrade interactive latency.
+- Whether pacing prevents harm under heavy load, which is its purpose.
+- More than five concurrent jobs, or more workers than workspaces with work.
+- Long-running behaviour: hours of sustained jobs, vacuum and bloat of `bulk_job_items` and
+  `stage_transitions`, and checkpoint interaction.
+- Replication, failover, or a connection pooler between the services and PostgreSQL.
+- Workspaces larger than 500,000 deals, or moves above the 50,000 cap.
