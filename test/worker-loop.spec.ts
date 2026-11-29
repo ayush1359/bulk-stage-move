@@ -1,5 +1,5 @@
 import { type INestApplication } from '@nestjs/common';
-import { type Pool } from 'pg';
+import { Client, type Pool } from 'pg';
 import { JsonLogger } from '../src/common/logger';
 import { JobWorker, type WorkerSettings } from '../src/worker/job-worker';
 import { createDomainFixture, type DomainFixture, httpClient, startApi } from './api-harness';
@@ -35,13 +35,20 @@ describe('worker loop', () => {
       return true;
     });
   });
-  afterEach(() => spy.mockRestore());
+  /** Every worker a test created; stopped after each test so a failed assertion cannot leave a loop running. */
+  const workers: JobWorker[] = [];
+  afterEach(async () => {
+    await Promise.all(workers.splice(0).map((w) => w.stop()));
+    spy.mockRestore();
+  });
 
   function newWorker(id: string, overrides: Partial<WorkerSettings> = {}): JobWorker {
     const pool = workerPool(fx.db.url, id);
     pools.push(pool);
     const settings: WorkerSettings = { workerId: id, chunkSize: 500, leaseTtlMs: 30_000, pollIntervalMs: 50, ...overrides };
-    return new JobWorker(pool, settings, new JsonLogger('worker', id, 'log'));
+    const worker = new JobWorker(pool, settings, new JsonLogger('worker', id, 'log'));
+    workers.push(worker);
+    return worker;
   }
 
   async function dealsIn(workspace: number, stage: number, count: number): Promise<void> {
@@ -102,7 +109,33 @@ describe('worker loop', () => {
     expect(logLines.filter((l) => l.msg === 'job claimed')).toEqual([]);
   });
 
-  it('on stop, finishes the chunk in flight and starts no other', async () => {
+  it('stops promptly when stop() arrives while a claim is in flight (no poll-interval sleep after it)', async () => {
+    const worker = newWorker('claiming', { pollIntervalMs: 60_000 });
+    const locker = new Client({ connectionString: fx.db.url });
+    await locker.connect();
+    try {
+      // Holds the claim query inside PostgreSQL, so stop() provably lands while it is in flight.
+      await locker.query('BEGIN');
+      await locker.query('LOCK TABLE bulk_jobs IN ACCESS EXCLUSIVE MODE');
+      worker.start();
+      await waitFor(async () => {
+        const { rows } = await fx.sql.query(
+          "SELECT 1 FROM pg_stat_activity WHERE application_name = 'bsm-worker:claiming' AND wait_event_type = 'Lock'",
+        );
+        return rows.length === 1;
+      });
+      const stopped = worker.stop();
+      await locker.query('ROLLBACK');
+      const started = Date.now();
+      await stopped;
+      expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      await locker.end();
+    }
+    expect(errors()).toEqual([]);
+  });
+
+  it('on stop, finishes the chunk in flight, starts no other, and yields the job', async () => {
     await dealsIn(fx.ws.a, fx.stage.a1, 300);
     const { jobId } = await submitJob(request, fx.ws.a, { destination_stage_id: fx.stage.a2, filters: {} });
     const worker = newWorker('stopper', { chunkSize: 10 });
@@ -114,7 +147,19 @@ describe('worker loop', () => {
     const afterStop = await job(jobId);
     await new Promise((r) => setTimeout(r, 300));
     expect(await job(jobId)).toEqual(afterStop); // nothing runs after stop() resolved
-    expect(afterStop.status).toBe('running'); // left to its lease (yielding on stop is M6)
+    // Yielded (Section 6): queued and claimable at once, lease cleared, not counted as an attempt.
+    expect(afterStop).toMatchObject({
+      status: 'queued',
+      lease_token: null,
+      lease_owner: null,
+      lease_expires_at: null,
+      attempts: 0,
+      last_error: null,
+    });
+    // Compared with the database clock: the host's and the database VM's clocks can differ by ms.
+    const due = await fx.sql.query<{ due: boolean }>('SELECT available_at <= now() AS due FROM bulk_jobs WHERE id = $1', [jobId]);
+    expect(due.rows[0]?.due).toBe(true);
+    expect(logLines.map((l) => l.msg)).toEqual(expect.arrayContaining(['stop requested', 'job yielded']));
     expect((afterStop.moved_count as number) % 10).toBe(0); // only whole chunks committed
     expect(afterStop.moved_count as number).toBeLessThan(300);
     expect(await invariants(fx.sql, jobId)).toEqual(ALL_TRUE);

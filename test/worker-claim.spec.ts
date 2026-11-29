@@ -62,6 +62,7 @@ describe('job claim', () => {
       leaseToken: expect.stringMatching(UUID),
       attempts: 0,
       cursorSeq: 0,
+      lastError: null,
     });
     const row = await jobRow(jobId);
     expect(row).toMatchObject({ status: 'running', lease_token: claimed?.leaseToken, lease_owner: 'worker-1', attempts: 0 });

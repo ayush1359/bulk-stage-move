@@ -86,7 +86,7 @@ describe('chunk transaction', () => {
     const { results } = await runToCompletion(pool, 'chunk-test', SETTINGS);
 
     expect(results).toEqual([
-      { kind: 'progressed', outcome: { moved: 20, skipped: 0, firstSeq: 1, lastSeq: 20 } },
+      { kind: 'progressed', outcome: { moved: 20, skipped: 0, failed: 0, firstSeq: 1, lastSeq: 20 } },
       { kind: 'completed' },
     ]);
     expect(await deals(ids)).toEqual(ids.map((id) => ({ id, stage: fx.stage.a2, version: 2 })));
@@ -114,9 +114,9 @@ describe('chunk transaction', () => {
     const { results } = await runToCompletion(pool, 'chunk-test', SETTINGS);
 
     expect(results).toEqual([
-      { kind: 'progressed', outcome: { moved: 500, skipped: 0, firstSeq: 1, lastSeq: 500 } },
-      { kind: 'progressed', outcome: { moved: 500, skipped: 0, firstSeq: 501, lastSeq: 1000 } },
-      { kind: 'progressed', outcome: { moved: 200, skipped: 0, firstSeq: 1001, lastSeq: 1200 } },
+      { kind: 'progressed', outcome: { moved: 500, skipped: 0, failed: 0, firstSeq: 1, lastSeq: 500 } },
+      { kind: 'progressed', outcome: { moved: 500, skipped: 0, failed: 0, firstSeq: 501, lastSeq: 1000 } },
+      { kind: 'progressed', outcome: { moved: 200, skipped: 0, failed: 0, firstSeq: 1001, lastSeq: 1200 } },
       { kind: 'completed' },
     ]);
     expect((await deals(ids)).every((d) => d.stage === fx.stage.a2 && d.version === 2)).toBe(true);
@@ -130,7 +130,7 @@ describe('chunk transaction', () => {
 
     const first = await processNextChunk(pool, lease, { ...SETTINGS, chunkSize: 12 });
 
-    expect(first).toEqual({ kind: 'progressed', outcome: { moved: 12, skipped: 0, firstSeq: 1, lastSeq: 12 } });
+    expect(first).toEqual({ kind: 'progressed', outcome: { moved: 12, skipped: 0, failed: 0, firstSeq: 1, lastSeq: 12 } });
     expect(await itemOutcomes(jobId)).toEqual({ moved: 12, pending: 18 });
     expect((await bulkTransitions(jobId)).length).toBe(12);
     expect(await job(jobId)).toMatchObject({ status: 'running', moved_count: 12, cursor_seq: 12 });

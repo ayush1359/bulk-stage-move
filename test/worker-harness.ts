@@ -3,7 +3,8 @@ import { type Client, type Pool } from 'pg';
 import { JsonLogger } from '../src/common/logger';
 import { createPool } from '../src/database/database';
 import { claimJob, type ClaimedJob } from '../src/worker/claim';
-import { type ChunkResult, type ChunkSettings, processNextChunk } from '../src/worker/chunk';
+import { type ChunkHooks, type ChunkResult, type ChunkSettings, processNextChunk } from '../src/worker/chunk';
+import { JobWorker, type WorkerSettings } from '../src/worker/job-worker';
 import { type DomainFixture, type httpClient } from './api-harness';
 import { testConfig } from './helpers';
 
@@ -134,4 +135,78 @@ export function gate(): { open: () => void; opened: Promise<void> } {
     open = resolve;
   });
   return { open, opened };
+}
+
+/** One line the worker logged: its message and fields. */
+export type LoggedLine = Record<string, unknown> & { level: 'info' | 'warn' | 'error'; msg: string };
+
+/** A worker logger that records every line instead of printing it. */
+export function recordingLogger(instanceId: string): { logger: JsonLogger; lines: LoggedLine[] } {
+  const logger = new JsonLogger('worker', instanceId, 'fatal');
+  const lines: LoggedLine[] = [];
+  jest.spyOn(logger, 'info').mockImplementation((msg, fields) => void lines.push({ level: 'info', msg, ...fields }));
+  const structured = (level: 'warn' | 'error') => (entry: unknown) =>
+    void lines.push({ level, msg: '', ...(entry as Record<string, unknown>) });
+  jest.spyOn(logger, 'warn').mockImplementation(structured('warn'));
+  jest.spyOn(logger, 'error').mockImplementation(structured('error'));
+  return { logger, lines };
+}
+
+/** The log lines that end a worker's hold on a job (Section 6). */
+const END_OF_SLICE = new Set([
+  'job completed',
+  'job retry scheduled',
+  'job failed: retries exhausted',
+  'job failed: destination stage is invalid',
+  'job yielded',
+  'lease lost; stopped without writing',
+  'lease lost; wrote nothing',
+  'job state write failed; job left to lease expiry',
+]);
+
+/**
+ * One slice: a fresh JobWorker (its own pool, like a newly started replica) claims the due job,
+ * runs it until it lets go of it, and stops. The poll interval is long, so it never claims twice.
+ * Returns everything it logged.
+ */
+export async function runSlice(
+  databaseUrl: string,
+  workerId: string,
+  settings: Partial<WorkerSettings> = {},
+  hooks: ChunkHooks = {},
+): Promise<LoggedLine[]> {
+  const pool = workerPool(databaseUrl, workerId);
+  const { logger, lines } = recordingLogger(workerId);
+  const worker = new JobWorker(
+    pool,
+    { workerId, chunkSize: 500, leaseTtlMs: 30_000, ...settings, pollIntervalMs: 60_000 },
+    logger,
+    hooks,
+  );
+  try {
+    worker.start();
+    const deadline = Date.now() + 25_000;
+    while (!lines.some((l) => END_OF_SLICE.has(l.msg))) {
+      if (Date.now() > deadline) throw new Error(`slice did not end; logged ${JSON.stringify(lines)}`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await worker.stop();
+    return lines;
+  } finally {
+    await worker.stop();
+    await pool.end();
+  }
+}
+
+/** Fast-forwards a job's backoff: makes a queued job claimable now. Returns the delay it skipped. */
+export async function makeDue(sql: Client, jobId: number): Promise<number> {
+  const { rows } = await sql.query<{ skipped_ms: number }>(
+    `WITH before AS (SELECT available_at FROM bulk_jobs WHERE id = $1 AND status = 'queued' FOR UPDATE)
+     UPDATE bulk_jobs j SET available_at = now() FROM before
+      WHERE j.id = $1
+     RETURNING (extract(epoch FROM before.available_at - now()) * 1000)::int AS skipped_ms`,
+    [jobId],
+  );
+  if (!rows[0]) throw new Error(`job ${jobId} is not queued`);
+  return rows[0].skipped_ms;
 }

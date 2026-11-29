@@ -1,4 +1,5 @@
 import { type Queryable, isPgError, toSafeInt } from '../database/database';
+import { type RecordedFailure } from './retry-policy';
 
 /** A job this worker owns, as returned by a successful claim. */
 export interface ClaimedJob {
@@ -9,6 +10,8 @@ export interface ClaimedJob {
   leaseToken: string;
   attempts: number;
   cursorSeq: number;
+  /** The failure recorded by the last job-level retry, if any: it decides this slice's chunk size. */
+  lastError: RecordedFailure | null;
 }
 
 const UNIQUE_VIOLATION = '23505';
@@ -35,6 +38,7 @@ export async function claimJob(db: Queryable, workerId: string, leaseTtlMs: numb
       lease_token: string;
       attempts: number;
       cursor_seq: number;
+      last_error: unknown;
     }>(
       `WITH c AS (
          SELECT j.id FROM bulk_jobs j
@@ -55,7 +59,7 @@ export async function claimJob(db: Queryable, workerId: string, leaseTtlMs: numb
               started_at = coalesce(j.started_at, now())
          FROM c
         WHERE j.id = c.id
-       RETURNING j.id, j.workspace_id, j.dest_stage_id, j.lease_token, j.attempts, j.cursor_seq`,
+       RETURNING j.id, j.workspace_id, j.dest_stage_id, j.lease_token, j.attempts, j.cursor_seq, j.last_error`,
       [workerId, leaseTtlMs],
     );
     const row = rows[0];
@@ -67,6 +71,7 @@ export async function claimJob(db: Queryable, workerId: string, leaseTtlMs: numb
       leaseToken: row.lease_token,
       attempts: row.attempts,
       cursorSeq: row.cursor_seq,
+      lastError: isRecord(row.last_error) ? row.last_error : null,
     };
   } catch (err) {
     const lostRace =
@@ -74,4 +79,8 @@ export async function claimJob(db: Queryable, workerId: string, leaseTtlMs: numb
     if (lostRace) return null;
     throw err;
   }
+}
+
+function isRecord(value: unknown): value is RecordedFailure {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

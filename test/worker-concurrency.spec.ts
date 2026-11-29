@@ -5,7 +5,8 @@ import { withTransaction } from '../src/database/database';
 import { claimJob, type ClaimedJob } from '../src/worker/claim';
 import { applyChunk, type ChunkSettings, fetchPendingItems, processNextChunk } from '../src/worker/chunk';
 import { JobWorker } from '../src/worker/job-worker';
-import { releaseAfterFailure } from '../src/worker/lease';
+import { classifyFailure } from '../src/worker/failures';
+import { failJob, type LastError, requeueForRetry, yieldJob } from '../src/worker/lease';
 import { createDomainFixture, type DomainFixture, httpClient, startApi } from './api-harness';
 import { ALL_TRUE, gate, invariants, jobWithDeals, parkActiveJobs, workerPool } from './worker-harness';
 
@@ -22,6 +23,8 @@ describe('worker concurrency and fencing', () => {
   let request: ReturnType<typeof httpClient>;
   const pools: Pool[] = [];
   const clients: Client[] = [];
+  /** Worker loops a test started. Stopped after each test, so a failed assertion cannot leave one running. */
+  const loops: JobWorker[] = [];
 
   beforeAll(async () => {
     fx = await createDomainFixture();
@@ -36,6 +39,9 @@ describe('worker concurrency and fencing', () => {
     await fx?.close();
   });
   beforeEach(() => parkActiveJobs(fx.sql));
+  afterEach(async () => {
+    await Promise.all(loops.splice(0).map((w) => w.stop()));
+  });
 
   function poolFor(worker: string): Pool {
     const pool = workerPool(fx.db.url, worker);
@@ -155,6 +161,7 @@ describe('worker concurrency and fencing', () => {
           },
         },
       );
+      loops.push(workerA);
       workerA.start();
       await paused.opened; // A holds token T1 and is outside any transaction
       const tokenA = (await jobRow(jobId)).lease_token as string;
@@ -193,11 +200,11 @@ describe('worker concurrency and fencing', () => {
       expect(await invariants(fx.sql, t.jobId)).toEqual(ALL_TRUE);
     });
 
-    it('A’s failure path cannot requeue B’s job: its token-guarded release matches 0 rows', async () => {
-      // An injected transient error as A resumes sends A down its failure path, which releases
-      // the job with token T1.
+    it('A’s failure path cannot requeue B’s job: its token-guarded retry-scheduling write matches 0 rows', async () => {
+      // An injected transient error as A resumes sends A down its failure path, which schedules a
+      // job-level retry with token T1.
       const t = await takeOver(() => Promise.reject(new Error('injected transient error')));
-      await waitForLog(t.logs, 'lease lost; release wrote nothing');
+      await waitForLog(t.logs, 'lease lost; wrote nothing');
       await t.workerA.stop();
 
       expect(await snapshot(t.jobId)).toEqual(t.afterTakeover);
@@ -218,8 +225,11 @@ describe('worker concurrency and fencing', () => {
 
       // Fence + renew.
       expect(await processNextChunk(poolA, stale, SETTINGS)).toEqual({ kind: 'lease_lost' });
-      // Release / requeue.
-      expect(await releaseAfterFailure(poolA, stale, new Error('stale'))).toBe(false);
+      // Every write that ends a lease: job-level retry, terminal failure, yield.
+      const error: LastError = { message: 'stale', code: null, category: 'unknown', chunk_size: 500 };
+      expect(await requeueForRetry(poolA, stale, error, 1_000)).toBe(false);
+      expect(await failJob(poolA, stale, error, { countAttempt: true })).toBe(false);
+      expect(await yieldJob(poolA, stale)).toBe(false);
       // Progress + cursor: even with the fence bypassed, the token-guarded counter write fails, and
       // with it the whole transaction, CAS moves included.
       const fenced = { ...stale, workspaceId: fx.ws.a, destStageId: fx.stage.a2, cursorSeq: 0 };
@@ -378,7 +388,7 @@ describe('worker concurrency and fencing', () => {
       await user.query('COMMIT');
 
       // READ COMMITTED re-evaluated the CAS on the committed row: version 2 != 1, so it dropped out.
-      expect(await chunk).toEqual({ kind: 'progressed', outcome: { moved: 4, skipped: 1, firstSeq: 1, lastSeq: 5 } });
+      expect(await chunk).toEqual({ kind: 'progressed', outcome: { moved: 4, skipped: 1, failed: 0, firstSeq: 1, lastSeq: 5 } });
       expect(await deal(target)).toEqual({ stage: fx.stage.a3, version: 2, name: 'deal 2' });
       expect(await itemOutcomes(jobId)).toEqual({ moved: 4, 'skipped:modified_since_snapshot': 1 });
       expect(await bulkTransitionsFor(jobId)).toEqual(deals.filter((d) => d !== target));
@@ -413,20 +423,9 @@ describe('worker concurrency and fencing', () => {
       // Deals 1-3 were updated by the CAS before it blocked on deal 4: all of it rolled back.
       expect(await snapshot(jobId)).toEqual(before);
 
-      // The worker's failure path hands the job back, guarded by its (still valid) token.
-      expect(await releaseAfterFailure(pool, lease, failure)).toBe(true);
-      const released = await jobRow(jobId);
-      expect(released).toMatchObject({
-        status: 'queued',
-        lease_token: null,
-        lease_expires_at: null,
-        attempts: 1,
-        last_error: { code: '55P03', message: expect.stringContaining('lock timeout') },
-      });
-      // Claimable when the lease would have expired, as recovery after a crash would be.
-      expect((released.available_at as Date).getTime()).toBeGreaterThanOrEqual(
-        (before.job as { lease_expires_at: Date }).lease_expires_at.getTime(),
-      );
+      // A job-level retry with a smaller next slice (worker-recovery.spec.ts covers that path).
+      expect(classifyFailure(failure).action).toBe('retry_job_smaller');
+      expect(await jobRow(jobId)).toMatchObject({ status: 'running', lease_token: lease.leaseToken });
     });
 
     it('manual path: a move blocked by a chunk in flight gets 503 busy_retry after 2s and writes nothing', async () => {

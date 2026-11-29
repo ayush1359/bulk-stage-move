@@ -1,5 +1,6 @@
 import { type Pool, type PoolClient } from 'pg';
 import { type Queryable, guardCheckedOutClient, toSafeInt } from '../database/database';
+import { classifyFailure, isIntegrityViolation, RowConstraintError, type RowStep } from './failures';
 
 /**
  * The chunk transaction (Section 6): the worker's only write path, and the unit of atomicity.
@@ -32,6 +33,8 @@ export interface PendingItem {
 export interface ChunkOutcome {
   moved: number;
   skipped: number;
+  /** Items failed by a permanent row error; only row mode produces them. */
+  failed: number;
   firstSeq: number;
   lastSeq: number;
 }
@@ -44,9 +47,16 @@ export type ChunkResult =
   /** The lease no longer matches: another worker owns the job. Nothing was written. */
   | { kind: 'lease_lost' };
 
+/**
+ * `set`: steps (c) and (d) run as one statement each for the whole chunk (the normal path).
+ * `row`: the same chunk, one SAVEPOINT per item, after a class 23 error from one row (Section 6).
+ */
+export type ChunkMode = 'set' | 'row';
+
 export interface ChunkSettings {
   chunkSize: number;
   leaseTtlMs: number;
+  mode?: ChunkMode;
 }
 
 /**
@@ -91,10 +101,9 @@ export async function processNextChunk(
     const backendPid = hooks.afterFetch || hooks.beforeCommit ? await currentBackendPid(client) : 0;
     await hooks.afterFetch?.({ lease, backendPid, items: items.length });
 
+    const apply = settings.mode === 'row' ? applyChunkRowByRow : applyChunk;
     const result: ChunkResult =
-      items.length > 0
-        ? { kind: 'progressed', outcome: await applyChunk(client, job, items) }
-        : await completeOrRescan(client, job);
+      items.length > 0 ? { kind: 'progressed', outcome: await apply(client, job, items) } : await completeOrRescan(client, job);
 
     await hooks.beforeCommit?.({ lease, backendPid });
     // (g) Everything above becomes durable together.
@@ -168,25 +177,93 @@ export async function fetchPendingItems(tx: Queryable, job: FencedJob, limit: nu
 export async function applyChunk(tx: Queryable, job: FencedJob, items: PendingItem[]): Promise<ChunkOutcome> {
   const seqs = items.map((i) => i.seq);
 
-  const movedIds = await moveMatchingOpportunities(tx, job, items);
+  const movedIds = await attributeRowErrors('cas', () => moveMatchingOpportunities(tx, job, items));
 
-  const transitions = await insertBulkTransitions(tx, job, seqs, movedIds);
-  if (transitions !== movedIds.length) {
-    // A transition already existed for a deal this chunk just moved: the state is inconsistent.
-    throw new Error(
-      `job ${job.jobId}: moved ${movedIds.length} opportunities but inserted ${transitions} transitions`,
-    );
-  }
+  const transitions = await attributeRowErrors('transitions', () => insertBulkTransitions(tx, job, seqs, movedIds));
+  assertOneTransitionPerMove(job, movedIds.length, transitions);
 
   const outcome = await recordItemOutcomes(tx, job, seqs, movedIds);
-  if (outcome.moved !== movedIds.length) {
-    // Every deal moved here must have its pending item marked moved in the same transaction.
-    throw new Error(`job ${job.jobId}: moved ${movedIds.length} opportunities but recorded ${outcome.moved} moves`);
-  }
+  assertMovesRecorded(job, movedIds.length, outcome.moved);
 
   const lastSeq = Math.max(...seqs);
-  await recordProgress(tx, job, outcome, lastSeq);
-  return { ...outcome, firstSeq: Math.min(...seqs), lastSeq };
+  const counted = { ...outcome, failed: 0 };
+  await recordProgress(tx, job, counted, lastSeq);
+  return { ...counted, firstSeq: Math.min(...seqs), lastSeq };
+}
+
+/**
+ * Row mode (Section 6): the chunk again, after its set-based attempt rolled back on a class 23
+ * error from one row. Each item's CAS and transition run under their own SAVEPOINT. An item whose
+ * write raises a row error is rolled back to its savepoint, so neither its move nor its transition
+ * survives, and it becomes failed with reason = SQLSTATE. Every other item gets its normal outcome.
+ * Outcomes, counters and cursor then commit together, exactly as in set mode.
+ *
+ * Only row errors are absorbed. Anything else (a lock timeout, a broken connection, the destination
+ * stage failing its FK, a transition that already existed) still fails the whole chunk.
+ */
+export async function applyChunkRowByRow(tx: Queryable, job: FencedJob, items: PendingItem[]): Promise<ChunkOutcome> {
+  const movedIds: number[] = [];
+  const failures: { seq: number; reason: string }[] = [];
+
+  for (const item of items) {
+    await tx.query('SAVEPOINT bulk_item');
+    try {
+      const moved = await attributeRowErrors('cas', () => moveMatchingOpportunities(tx, job, [item]));
+      const transitions = await attributeRowErrors('transitions', () =>
+        insertBulkTransitions(tx, job, [item.seq], moved),
+      );
+      assertOneTransitionPerMove(job, moved.length, transitions);
+      await tx.query('RELEASE SAVEPOINT bulk_item');
+      movedIds.push(...moved);
+    } catch (err) {
+      if (!(err instanceof RowConstraintError) || classifyFailure(err).action !== 'row_mode') throw err;
+      await tx.query('ROLLBACK TO SAVEPOINT bulk_item');
+      await tx.query('RELEASE SAVEPOINT bulk_item');
+      failures.push({ seq: item.seq, reason: err.code });
+    }
+  }
+
+  const failed = await recordFailedItems(tx, job, failures);
+  const failedSeqs = new Set(failures.map((f) => f.seq));
+  const seqs = items.map((i) => i.seq);
+  const outcome = await recordItemOutcomes(
+    tx,
+    job,
+    seqs.filter((seq) => !failedSeqs.has(seq)),
+    movedIds,
+  );
+  assertMovesRecorded(job, movedIds.length, outcome.moved);
+
+  const lastSeq = Math.max(...seqs);
+  const counted = { ...outcome, failed };
+  await recordProgress(tx, job, counted, lastSeq);
+  return { ...counted, firstSeq: Math.min(...seqs), lastSeq };
+}
+
+/**
+ * Runs step (c) or (d) and marks a class 23 error it raises as attributable to the items it wrote,
+ * which is what makes the chunk eligible for row mode. Other errors pass through unchanged.
+ */
+async function attributeRowErrors<T>(step: RowStep, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    throw isIntegrityViolation(err) ? new RowConstraintError(step, err) : err;
+  }
+}
+
+function assertOneTransitionPerMove(job: FencedJob, moved: number, transitions: number): void {
+  if (transitions !== moved) {
+    // A transition already existed for a deal this chunk just moved: the state is inconsistent.
+    throw new Error(`job ${job.jobId}: moved ${moved} opportunities but inserted ${transitions} transitions`);
+  }
+}
+
+function assertMovesRecorded(job: FencedJob, moved: number, recorded: number): void {
+  if (recorded !== moved) {
+    // Every deal moved here must have its pending item marked moved in the same transaction.
+    throw new Error(`job ${job.jobId}: moved ${moved} opportunities but recorded ${recorded} moves`);
+  }
 }
 
 /**
@@ -267,21 +344,42 @@ async function recordItemOutcomes(
   return { moved, skipped: rows.length - moved };
 }
 
+/** (e, row mode) Items whose row error was rolled back to their savepoint: terminal, never moved. */
+async function recordFailedItems(
+  tx: Queryable,
+  job: FencedJob,
+  failures: { seq: number; reason: string }[],
+): Promise<number> {
+  if (failures.length === 0) return 0;
+  const { rowCount } = await tx.query(
+    `UPDATE bulk_job_items i
+        SET status = 'failed', reason = f.reason, processed_at = now()
+       FROM unnest($2::int[], $3::text[]) AS f(seq, reason)
+      WHERE i.job_id = $1 AND i.seq = f.seq AND i.status = 'pending'`,
+    [job.jobId, failures.map((f) => f.seq), failures.map((f) => f.reason)],
+  );
+  if (rowCount !== failures.length) {
+    throw new Error(`job ${job.jobId}: ${failures.length} items failed but ${rowCount} were recorded`);
+  }
+  return failures.length;
+}
+
 /** (f) Counters and cursor, in the same transaction as the outcomes they count (I12, I13). */
 async function recordProgress(
   tx: Queryable,
   job: FencedJob,
-  outcome: { moved: number; skipped: number },
+  outcome: { moved: number; skipped: number; failed: number },
   lastSeq: number,
 ): Promise<void> {
   const { rowCount } = await tx.query(
     `UPDATE bulk_jobs
         SET moved_count = moved_count + $3,
             skipped_count = skipped_count + $4,
-            cursor_seq = GREATEST(cursor_seq, $5),
+            failed_count = failed_count + $5,
+            cursor_seq = GREATEST(cursor_seq, $6),
             last_progress_at = now()
       WHERE id = $1 AND lease_token = $2 AND status = 'running'`,
-    [job.jobId, job.leaseToken, outcome.moved, outcome.skipped, lastSeq],
+    [job.jobId, job.leaseToken, outcome.moved, outcome.skipped, outcome.failed, lastSeq],
   );
   if (rowCount !== 1) throw new Error(`job ${job.jobId}: progress write did not match the lease`);
 }

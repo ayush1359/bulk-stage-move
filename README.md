@@ -4,11 +4,12 @@ An asynchronous, idempotent and resumable bulk stage move for up to 50,000 oppor
 built on NestJS and PostgreSQL. PostgreSQL is the only coordinator: it holds the data, the job
 queue, the checkpoints and the progress. There is no Redis, Kafka or scheduler.
 
-> **Status: milestone M5 (concurrency and fencing).** The Part 1 API, idempotent bulk
-> submission (`POST /bulk-moves`) and the worker are in place. Every job-state write is fenced by
-> the lease token, and stale workers, crashed chunks and concurrent manual edits are covered by
-> tests T3, T5 and T7. Retry with backoff, MAX_ATTEMPTS, row mode and yielding on SIGTERM arrive
-> in M6; fairness (time slices, pacing) and the progress and items endpoints in M7.
+> **Status: milestone M6 (recovery and retries).** The Part 1 API, idempotent bulk submission
+> (`POST /bulk-moves`) and the worker are in place. Every job-state write is fenced by the lease
+> token (T3, T5, T7). Failures are classified: in-process retries for deadlocks, job-level retry
+> with backoff up to MAX_ATTEMPTS, row mode for a bad row, a smaller next slice after a timeout,
+> and a yield on SIGTERM. A real SIGKILL is recovered from (T6). Fairness (time slices, pacing)
+> and the progress and items endpoints arrive in M7.
 
 ## Prerequisites
 
@@ -148,7 +149,8 @@ added, and deals edited later keep their snapshotted `expected_version` and stag
 ## Worker
 
 Each replica (`docker compose` runs 2) has one connection and one loop. The loop claims a job,
-runs its chunks until the job completes or the lease is lost, and polls every second when idle.
+runs its chunks until the job completes, fails, yields or loses its lease, and polls every second
+when idle.
 PostgreSQL is the queue. `NOTIFY bulk_jobs` is sent after each submission as a hint; correctness
 relies only on polling.
 
@@ -171,19 +173,47 @@ relies only on polling.
 - **Completion:** when no pending item follows the cursor, the job completes only if no item in
   the whole job is pending. Otherwise the cursor was wrong: it resets to 0 and the scan repeats.
 - **Ownership:** every job-state write carries `lease_token = $token AND status = 'running'` and
-  checks its row count: the fence and renewal, progress and cursor, completion, cursor reset, and
-  the release after a failure. A worker whose token was replaced writes nothing.
-- **Failure:** a chunk error rolls back the whole chunk and is logged. The worker then releases
-  the job (`queued`, lease cleared, `attempts + 1`, `last_error`), guarded by its token, and the
-  job becomes claimable when its lease would have expired. M6 replaces this with classified
-  backoff and MAX_ATTEMPTS.
+  checks its row count: the fence and renewal, progress and cursor, completion, cursor reset, the
+  job-level retry, the terminal failure and the yield. A worker whose token was replaced writes
+  nothing.
+- **Failure:** a failed chunk always rolls back whole, then the classification in
+  `src/worker/failures.ts` decides what happens next. Driver-level retries do not exist (node-postgres
+  never re-sends a query), so the worker is the only layer that retries.
+
+  | Failure | What the worker does |
+  |---|---|
+  | `40P01` deadlock, `40001` serialization | Re-runs the chunk in a new transaction (fresh fence) up to 2 times, 20–200 ms jitter; then a job-level retry. Not an attempt |
+  | `55P03` lock timeout, `57014` statement timeout | Job-level retry; the next slice runs at half the size that timed out, down to 50 |
+  | `08xxx`, `57P01`, `53300`, socket errors, anything unknown | Job-level retry |
+  | Class 23 from one row in the compare-and-set or the transition insert | Re-runs the chunk in row mode: one `SAVEPOINT` per item; the bad item becomes `failed` with `reason` = SQLSTATE, the rest proceed |
+  | `23503` on the destination stage's own FK | Fails the job at once (job-fatal) |
+  | Fence matches 0 rows / compare-and-set mismatch | Not errors: stop silently / item `skipped` |
+
+- **Job-level retry:** `queued`, lease cleared, `attempts + 1`, `last_error`, and
+  `available_at = now() + delay`, with full jitter: `max(250 ms, uniform(0, min(300 s, 1 s × 2^(attempt−1))))`.
+- **MAX_ATTEMPTS = 8.** `attempts` counts reclaims after lease expiry and job-level retries; a
+  first claim, an in-process retry and a yield do not count. A job is exhausted once
+  `attempts > 8`: the retry that would make it 9 marks the job `failed` instead (recording 9),
+  and a reclaim that makes it 9 fails it before running a chunk. Either way committed chunks stay
+  committed, unprocessed items stay `pending`, and the job is never claimed again.
+- **Smaller slices survive restarts:** `last_error` records `{message, code, category,
+  chunk_size}`. At claim, a recorded `55P03`/`57014` makes the slice run at half of `chunk_size`
+  (floor 50, never above the configured size), so the reduction applies to whichever worker claims
+  the job next. Repeated timeouts keep halving; any other recorded failure restores the configured size.
+- **SIGTERM:** the chunk in flight finishes (commits or rolls back), no other chunk starts, and the
+  job yields: `queued`, `available_at = now()`, lease cleared, attempts unchanged. Another worker
+  claims it on its next poll instead of waiting for the lease.
+- **Crash:** a killed worker's open transaction is rolled back by PostgreSQL when its session
+  ends. The job stays `running` until the lease expires; the next claim takes it with a new
+  token and `attempts + 1` and continues from the pending items. There is no reaper.
 - **Manual edits win:** the compare-and-set moves a deal only if its `version` and `stage_id`
   equal the snapshot. Every opportunity write bumps `version`, so a manual move, an edit or a
   deletion after the snapshot makes the item `skipped`. Both write paths use `lock_timeout = 2s`:
   a chunk blocked longer rolls back, and a manual move blocked longer gets `503 busy_retry`.
 - **Test seams:** `processNextChunk` and `JobWorker` accept optional hooks (`beforeFence`,
   `afterFetch`, `beforeCommit`) that tests use to pause, inject errors, or terminate the backend.
-  Production passes none.
+  Production passes none. Child-process tests pin a real worker inside a chunk by holding one of
+  its rows locked from a test session.
 
 | Setting | Default | Purpose |
 |---|---|---|
@@ -258,8 +288,11 @@ first.
 | `bulk-idempotency-order.spec.ts` | A replay is decided by key and hash before stage validation |
 | `worker-claim.spec.ts` | Claim fields and attempts, future `available_at`, zero-target jobs never claimed, valid leases not taken, expired-lease reclaim fencing out the old owner, one running job per workspace, the 23505 lost race, T4 (20 concurrent claimers, 10 rounds) |
 | `worker-chunk.spec.ts` | Single- and multi-chunk jobs (500/500/200), per-chunk durability, manual edits win, `not_found`, fencing, lease renewal, all-or-nothing on a mid-chunk failure, T8 (chunk applied twice; a pre-existing transition rolls the chunk back), T9 (invariant query after every chunk, cursor not trusted, completion CHECK) |
-| `worker-loop.spec.ts` | End-to-end through the loop, idle stays healthy, stop finishes the chunk in flight and starts no other, two replicas across workspaces |
-| `worker-concurrency.spec.ts` | T3 (stale worker A paused at `beforeFence`; B takes over; A's fence, release and progress writes all match 0 rows), T5 (`pg_terminate_backend` at `beforeCommit`: the chunk, counters, cursor and lease renewal roll back; a new owner completes the job), T7 (deals moved, renamed or deleted after the snapshot are skipped; a held row lock makes the CAS wait, re-check and skip), lock timeout on both write paths, statement timeout, `SET LOCAL` scoping |
+| `worker-loop.spec.ts` | End-to-end through the loop, idle stays healthy, stop finishes the chunk in flight, starts no other and yields, stop during an in-flight claim exits at once, two replicas across workspaces |
+| `worker-concurrency.spec.ts` | T3 (stale worker A paused at `beforeFence`; B takes over; A's fence, retry-scheduling, failure, yield and progress writes all match 0 rows), T5 (`pg_terminate_backend` at `beforeCommit`: the chunk, counters, cursor and lease renewal roll back; a new owner completes the job), T7 (deals moved, renamed or deleted after the snapshot are skipped; a held row lock makes the CAS wait, re-check and skip), lock timeout on both write paths, statement timeout, `SET LOCAL` scoping |
+| `worker-retry-policy.spec.ts` | The classification table row by row (class 23 only when attributed to a row step; 23503 job-fatal only on the destination FK), backoff values and cap, the 250 ms floor, jitter ranges, `attempts > 8`, chunk-size halving and its floor |
+| `worker-recovery.spec.ts` | A real deadlock retried in a new transaction; injected 40001 twice (recovered) and three times (job-level retry); a lost lease ends retries; a poison chunk retried 8 times with backoff, then `failed` with committed work kept; a reclaim past MAX_ATTEMPTS fails before running; row mode (bad item `failed` with its SQLSTATE, no transition, the rest moved; a lock timeout inside row mode still rolls back everything); the destination FK fails the job at once; `55P03` halving 200 → 100 → 50 → 50 across new workers, and `57014` halving |
+| `worker-process-recovery.spec.ts` | Real processes: T6 (SIGKILL mid-chunk at 3,000 of 5,000; the transaction rolls back; a new worker resumes after the lease expires with `attempts = 1`, no duplicate), SIGTERM (chunk in flight commits, the job yields with attempts unchanged and is claimed at once), a reduced chunk size surviving a process restart |
 | `stack/stack.stack.ts` | The running stack: migrated, API healthy over the network, 2 workers each holding 1 connection, seeded workspaces served and isolated (read-only), a zero-target submission replayed across runs |
 
 ## Layout
@@ -275,7 +308,8 @@ src/
   opportunities/                Part 1 endpoints: controller, service, SQL repository
   stages/                       stage lookups
   bulk-moves/                   POST /bulk-moves: canonical hash, submission transaction, submission pool
-  worker/                       claim, chunk transaction, job loop, worker module
+  worker/                       claim, chunk transaction (set and row mode), failure classification,
+                                retry policy, lease-ending writes, job loop, worker module
   migrations/                   migration runner
   seed/                         seed steps and runner
   cli/                          migrate and seed commands
