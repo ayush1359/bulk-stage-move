@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Client } from 'pg';
+import { type BulkFilters } from '../src/bulk-moves/bulk-moves.requests';
 import { loadIds } from './dataset';
 import { percentile } from './measure';
 import { NETWORK, ROOT, run } from './stack';
@@ -27,6 +28,30 @@ export async function loadTarget(db: Client, label: string, workspaceName: strin
   const { rows } = await db.query<{ id: string }>(
     'SELECT id FROM opportunities WHERE workspace_id = $1 ORDER BY md5(id::text) LIMIT 5000',
     [workspace],
+  );
+  return { label, workspace, stages: ids.stages[workspaceName]!, deals: rows.map((r) => Number(r.id)) };
+}
+
+/**
+ * Like loadTarget, but the deals are drawn from a bulk target set (its stage, status and
+ * created_at filters): up to 5,000 of them in md5(id) order. Interactive moves then hit deals the
+ * bulk job is about to move, which exercises row-lock contention and "manual edits win".
+ */
+export async function loadTargetIn(db: Client, label: string, workspaceName: string, filters: BulkFilters): Promise<LoadTarget> {
+  const ids = await loadIds(db);
+  const workspace = ids.workspaces[workspaceName];
+  if (workspace === undefined) throw new Error(`no workspace ${workspaceName}`);
+  const unsupported = Object.keys(filters).filter((k) => !['stage_ids', 'statuses', 'created_from', 'created_to'].includes(k));
+  if (unsupported.length > 0) throw new Error(`loadTargetIn does not support filters ${unsupported.join(', ')}`);
+  const { rows } = await db.query<{ id: string }>(
+    `SELECT id FROM opportunities
+      WHERE workspace_id = $1
+        AND ($2::bigint[] IS NULL OR stage_id = ANY($2))
+        AND ($3::text[] IS NULL OR status = ANY($3))
+        AND ($4::timestamptz IS NULL OR created_at >= $4)
+        AND ($5::timestamptz IS NULL OR created_at < $5)
+      ORDER BY md5(id::text) LIMIT 5000`,
+    [workspace, filters.stage_ids ?? null, filters.statuses ?? null, filters.created_from ?? null, filters.created_to ?? null],
   );
   return { label, workspace, stages: ids.stages[workspaceName]!, deals: rows.map((r) => Number(r.id)) };
 }
@@ -118,6 +143,9 @@ export interface WindowStats {
   p99: number | null;
   max: number | null;
   list_p99: number | null;
+  /** Manual moves (POST /opportunities/:id/move) inside the window, and their latency. */
+  moves: number;
+  move_p95: number | null;
   move_p99: number | null;
   error_rate: number;
   outcomes: Record<string, number>;
@@ -148,6 +176,8 @@ export function windowStats(points: LoadPoint[], label: string, from: number, to
     p99: r1(percentile(all, 99)),
     max: r1(percentile(all, 100)),
     list_p99: r1(percentile(latencies('list'), 99)),
+    moves: latencies('move').length,
+    move_p95: r1(percentile(latencies('move'), 95)),
     move_p99: r1(percentile(latencies('move'), 99)),
     error_rate: total === 0 ? 0 : Math.round(((total - (outcomes['2xx'] ?? 0)) / total) * 10_000) / 10_000,
     outcomes,

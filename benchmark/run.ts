@@ -5,7 +5,7 @@ import { BENCH_DB, benchAdminUrl, connect, recreateFromTemplate, urlFor } from '
 import { loadIds } from './dataset';
 import { checkInvariants, type Violation } from './invariants';
 import { type ChunkStats, chunkStats, type JobRow, jobRow, recoveryChecks, submit, type Submitted, waitForCompletion, waitUntil } from './jobs';
-import { errorRate, type LoadResult, loadTarget, type LoadTarget, runLoad, windowStats } from './load';
+import { errorRate, type LoadResult, loadTarget, type LoadTarget, loadTargetIn, runLoad, windowStats } from './load';
 import {
   type ActivitySample,
   hotRatios,
@@ -194,6 +194,30 @@ async function bulkRun(ctx: Context, opts: { loadOn?: ('w1' | 'w2')[]; touches: 
 }
 
 /**
+ * One 50k job in W1 with interactive load that starts before the submission and outlasts the job,
+ * so the latency window [started_at, finished_at] is covered even when an unpaced job finishes in
+ * about 2 s (k6 needs 1-2 s to start). Used by the unpaced comparisons (b2-unpaced, b3-unpaced).
+ */
+async function bulkRunWithLeadingLoad(ctx: Context, opts: { load: LoadTarget | null; loadS: number; touches: string[] }) {
+  const target = ctx.targets.full;
+  const run = await observe(ctx, opts.touches, async () => {
+    const loading = opts.load ? runLoad([opts.load], { ratePerSec: RATE, durationSec: opts.loadS }) : undefined;
+    if (loading) await new Promise((r) => setTimeout(r, 3_000));
+    const submitted = await submit(API_URL, target.workspaceId, target.body, key('full'));
+    const job = await waitForCompletion(ctx.db, submitted.jobId, 600_000);
+    return { submitted, job, load: loading ? await loading : undefined };
+  });
+  const { job, load } = run.value;
+  const stats = chunkStats(await workerLogs(run.since), job.id);
+  return {
+    job: jobReport(run.value.submitted, job, stats),
+    load: load ? summarizeLoad(load, job.started_at!.getTime(), job.finished_at!.getTime()) : null,
+    db: run.effects,
+    passed: passed(run.effects),
+  };
+}
+
+/**
  * A load run, reduced to what is reported: per workspace, the requests completed inside
  * [from, to] (the bulk execution window), plus the whole run's k6 summary for reference.
  */
@@ -278,6 +302,39 @@ const scenarios: Record<string, (admin: Client) => Promise<Result[]>> = {
     return out;
   },
 
+  /**
+   * B2 unpaced: the 50k job alone with pacing off (1,000,000 rows/s, which the job never reaches),
+   * for the raw execution rate and the end-to-end time of an unpaced move. Not a recommended setting.
+   */
+  async 'b2-unpaced'(admin) {
+    const ctx = await prepare(admin, { ...BASELINE, pacingRowsPerSec: PACING_OFF });
+    const r = await bulkRunWithLeadingLoad(ctx, { load: null, loadS: 0, touches: ['W1'] });
+    await ctx.db.end();
+    return [{ variant: 'alone', config: ctx.config, ...r }];
+  },
+
+  /**
+   * B3 unpaced: same-workspace interference without pacing. Interactive load on W1 (the B3 mix and
+   * rate) while W1's 50k job runs with pacing off. Variants:
+   * - unpaced: the B3 workload (deals drawn from all of W1), comparable to B3.
+   * - unpaced-targeted: manual moves and list cursors drawn from the job's own target set, so
+   *   moves contend with the chunks for the same rows.
+   * - paced-targeted: the same targeted workload at the default pacing, the comparison for it.
+   * Load starts 3 s before the submission in every variant (see bulkRunWithLeadingLoad).
+   */
+  async 'b3-unpaced'(admin) {
+    const out: Result[] = [];
+    for (const variant of ['unpaced', 'unpaced-targeted', 'paced-targeted'] as const) {
+      const pacing = variant === 'paced-targeted' ? BASELINE.pacingRowsPerSec : PACING_OFF;
+      const ctx = await prepare(admin, { ...BASELINE, pacingRowsPerSec: pacing });
+      const load = variant === 'unpaced' ? ctx.load.w1 : await loadTargetIn(ctx.db, 'w1', 'W1', ctx.targets.full.body.filters);
+      const r = await bulkRunWithLeadingLoad(ctx, { load, loadS: pacing === PACING_OFF ? 12 : 40, touches: ['W1'] });
+      out.push({ variant, config: ctx.config, targeted_sample: variant !== 'unpaced', ...r });
+      await ctx.db.end();
+    }
+    return out;
+  },
+
   /** B3: same-workspace interference: interactive load on W1 while W1's 50k job runs. */
   async b3(admin) {
     const ctx = await prepare(admin, BASELINE);
@@ -309,7 +366,8 @@ const scenarios: Record<string, (admin: Client) => Promise<Result[]>> = {
   /**
    * B6: worker sweep (1, 2, 4 replicas) × pacing on/off. One worker runs one job, and one job per
    * workspace runs at a time, so the workload is the 50k W1 job plus a whole-workspace job in each
-   * of W3–W6 (15,500 deals), submitted together, with interactive load on W2.
+   * of W3–W6, submitted together, with interactive load on W2. A whole-workspace job excludes the
+   * deals already in its destination stage, so the total is read from the jobs (report.ts).
    */
   async b6(admin) {
     const out: Result[] = [];
@@ -421,6 +479,8 @@ async function recoveryRun(admin: Client, signal: 'SIGKILL' | 'SIGTERM', pinned:
       [owner],
     );
     const container = await containerFor(owner);
+    // The database clock just before the signal, so signal -> completed pairs with finished_at.
+    const signalDbAt = (await ctx.db.query<{ t: Date }>('SELECT clock_timestamp() AS t')).rows[0]!.t;
     const signalledAt = new Date();
     if (signal === 'SIGKILL') {
       await run('docker', ['kill', '--signal', 'KILL', container]);
@@ -460,7 +520,7 @@ async function recoveryRun(admin: Client, signal: 'SIGKILL' | 'SIGTERM', pinned:
     const reclaimed = await jobRow(ctx.db, submitted.jobId);
     const job = await waitForCompletion(ctx.db, submitted.jobId, 600_000);
     const restart = (await run('docker', ['inspect', '-f', '{{.State.Running}} {{.RestartCount}}', container])).trim();
-    return { submitted, before, owner, backend: backend.rows[0], signalledAt, signalDone, sessionEndedAt, afterSignal, reclaimed, reclaimedAt, job, restart };
+    return { submitted, before, owner, backend: backend.rows[0], signalDbAt, signalledAt, signalDone, sessionEndedAt, afterSignal, reclaimed, reclaimedAt, job, restart };
   });
   await holder?.end();
   const v = observed.value;
@@ -492,6 +552,8 @@ async function recoveryRun(admin: Client, signal: 'SIGKILL' | 'SIGTERM', pinned:
     status_after_session_ended: v.afterSignal.status,
     signal_to_session_end_ms: ms(v.signalledAt, v.sessionEndedAt),
     signal_to_reclaim_ms: ms(v.signalledAt, v.reclaimedAt),
+    // Both on the database clock: from just before the signal to the job's finished_at.
+    signal_to_completed_ms: ms(v.signalDbAt, v.job.finished_at),
     reclaimed_by: v.reclaimed.lease_owner,
     reclaimed_by_restarted_owner: v.reclaimed.lease_owner === v.owner,
     owner_backend_before_signal: v.backend ?? null,
@@ -538,7 +600,7 @@ async function main(): Promise<void> {
   const repsAt = args.indexOf('--reps');
   const reps = repsAt >= 0 ? Number(args[repsAt + 1]) : 3;
   const names = args.filter((a, i) => !a.startsWith('--') && (repsAt < 0 || i !== repsAt + 1));
-  const order = ['b1', 'b2', 'b2-submit', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8'];
+  const order = ['b1', 'b2', 'b2-submit', 'b2-unpaced', 'b3', 'b3-unpaced', 'b4', 'b5', 'b6', 'b7', 'b8'];
   const selected = names.includes('all') ? order : names;
   const unknown = selected.filter((n) => !scenarios[n]);
   if (selected.length === 0 || unknown.length > 0) throw new Error(`usage: run.js <${order.join('|')}|all>... [--reps N] (unknown: ${unknown.join(', ')})`);

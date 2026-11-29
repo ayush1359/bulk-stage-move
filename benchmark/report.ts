@@ -23,7 +23,12 @@ function get(obj: unknown, path: string): number | null {
 
 /** "median [min–max]" of the non-null values, with `scale` applied (e.g. ms → s). */
 function cell(runs: Run[], path: string, scale = 1, digits = 0): string {
-  const values = runs.map((r) => get(r, path)).filter((v): v is number => v !== null).map((v) => v / scale).sort((a, b) => a - b);
+  return spread(runs.map((r) => get(r, path)).filter((v): v is number => v !== null), scale, digits);
+}
+
+/** "median [min–max]" of plain values (lower median for an even count). */
+function spread(raw: number[], scale = 1, digits = 0): string {
+  const values = raw.map((v) => v / scale).sort((a, b) => a - b);
   if (values.length === 0) return '–';
   const f = (v: number) => v.toFixed(digits);
   const median = values[Math.floor((values.length - 1) / 2)]!;
@@ -60,6 +65,40 @@ async function main(): Promise<void> {
   for (const f of files) runs.push(JSON.parse(await readFile(join(RAW, f), 'utf8')) as Run);
   const sections: string[] = [];
   const LAT = ['p50 ms', 'p95 ms', 'p99 ms', 'max ms', 'errors', 'requests'];
+  const pick = (scenario: string, variant: string) => runs.filter((r) => r.scenario === scenario && r.variant === variant);
+
+  // Summary: one line per headline measurement, every value from paired timestamps of the same run
+  // (never a sum of medians). Rows whose runs do not exist say so instead of estimating.
+  {
+    const rows: string[][] = [];
+    const add = (what: string, source: string, rs: Run[], value: (rs: Run[]) => string, note: string) =>
+      rows.push([what, source, String(rs.length), rs.length === 0 ? 'unavailable (not run)' : value(rs), note]);
+    const e2e = (rs: Run[]) => `${cell(rs, 'job.wall_ms', 1000, 1)} s (${cell(rs, 'job.rows_per_sec')} rows/s during execution)`;
+    const tail = (ws: string) => (rs: Run[]) =>
+      `p95 ${cell(rs, `load.window.${ws}.p95`, 1, 1)} · p99 ${cell(rs, `load.window.${ws}.p99`, 1, 1)} ms; ${sum(rs, `load.window.${ws}.requests`)} requests, ${sum(rs, `load.window.${ws}.outcomes.503_busy_retry`)} × 503`;
+    const submits = (rs: Run[]) => `${spread(rs.flatMap((r) => (r.submit_ms as number[]) ?? []))} ms`;
+    add('50k move, paced (2,000 rows/s): created → finished', 'b2 baseline', pick('b2', 'baseline'), e2e, 'Pacing-bound: the rate is the pacing cap');
+    add('50k move, unpaced: created → finished', 'b2-unpaced alone', pick('b2-unpaced', 'alone'), e2e, 'No interactive load; one job on one worker');
+    add('50k move, unpaced, same-workspace load: created → finished', 'b3-unpaced unpaced', pick('b3-unpaced', 'unpaced'), e2e, '50 req/s on W1 during the job');
+    add('50k submission, idle', 'b2-submit full-idle', pick('b2-submit', 'full-idle'), submits, 'Client send → 202; one submission per run');
+    const loadTargets = spread(pick('b2-submit', 'full-load').map((r) => get(r, 'targets')).filter((v): v is number => v !== null));
+    add('50k submission, under W1 load', 'b2-submit full-load', pick('b2-submit', 'full-load'), submits, `Client send → 202; one per run; ${loadTargets} targets (interactive moves before the snapshot)`);
+    add('Same workspace (W1), paced job', 'b3 w1-load', pick('b3', 'w1-load'), tail('w1'), 'Requests completed during execution');
+    add('Same workspace (W1), unpaced job', 'b3-unpaced unpaced', pick('b3-unpaced', 'unpaced'), tail('w1'), 'Execution lasts ~2-3 s: few requests per run');
+    add('Same workspace (W1), unpaced, moves on target deals', 'b3-unpaced unpaced-targeted', pick('b3-unpaced', 'unpaced-targeted'), tail('w1'), 'Moves and cursors drawn from the job\'s target set');
+    add('Same workspace (W1), paced, moves on target deals', 'b3-unpaced paced-targeted', pick('b3-unpaced', 'paced-targeted'), tail('w1'), 'Comparison for the targeted unpaced run');
+    add('Other workspace (W2), paced job', 'b4 w2-load', pick('b4', 'w2-load'), tail('w2'), 'Requests completed during execution');
+    add('Other workspace (W2), unpaced jobs', 'b6 workers-2-pacing-off', pick('b6', 'workers-2-pacing-off'), tail('w2'), 'Five concurrent jobs (B6), not B4; ~3 s window');
+    const toDone = (rs: Run[]) => {
+      const v = cell(rs, 'signal_to_completed_ms', 1000, 1);
+      return v === '–' ? 'unavailable (not recorded by these runs)' : `${v} s`;
+    };
+    add('SIGKILL at 30,000 moved → job completed', 'b7 sigkill', pick('b7', 'sigkill'), toDone, 'Database clock; includes the 30 s lease expiry');
+    add('SIGKILL inside a chunk → job completed', 'b7 sigkill-mid-chunk', pick('b7', 'sigkill-mid-chunk'), toDone, 'Database clock; includes the 30 s lease expiry');
+    add('SIGTERM at 30,000 moved → job completed', 'b8 sigterm', pick('b8', 'sigterm'), toDone, 'Database clock; graceful yield, no lease wait');
+    add('SIGTERM inside a chunk → job completed', 'b8 sigterm-mid-chunk', pick('b8', 'sigterm-mid-chunk'), toDone, 'Database clock; graceful yield, no lease wait');
+    sections.push('### Summary', table(['Measurement', 'Scenario', 'Runs', 'Result: median [min–max]', 'Note'], rows));
+  }
 
   const b1 = groups(runs, 'b1');
   if (b1.length > 0) {
@@ -117,6 +156,49 @@ async function main(): Promise<void> {
     sections.push('### B3 / B4 — Same-workspace vs cross-workspace interference', table(['Scenario', 'Load on', ...LAT, '503 busy_retry', 'Bulk rows/s', 'Runs pass'], interference));
   }
 
+  const unpacedAlone = groups(runs, 'b2-unpaced');
+  if (unpacedAlone.length > 0) {
+    sections.push(
+      '### B2 unpaced — 50,000-deal bulk move alone, pacing off (2 workers, chunk 500)',
+      table(['Config', ...JOB, 'Wall s', 'Moved', 'Runs pass'], unpacedAlone.map(([v, rs]) => [v, ...jobCols(rs), cell(rs, 'job.wall_ms', 1000, 1), cell(rs, 'job.outcome.moved'), passes(rs)])),
+    );
+  }
+
+  const sameWs = [
+    ['paced', 'all of W1', pick('b3', 'w1-load'), 'b3'],
+    ['off', 'all of W1', pick('b3-unpaced', 'unpaced'), 'b3-unpaced'],
+    ['off', 'target set', pick('b3-unpaced', 'unpaced-targeted'), 'b3-unpaced'],
+    ['paced', 'target set', pick('b3-unpaced', 'paced-targeted'), 'b3-unpaced'],
+  ] as const;
+  if (sameWs.some(([, , rs]) => rs.length > 0 && rs[0]!.scenario === 'b3-unpaced')) {
+    sections.push(
+      '### B3 unpaced — same-workspace interference with and without pacing (load on W1, 50 req/s)',
+      table(
+        ['Pacing', 'Deals drawn from', 'Scenario', ...LAT, 'Moves', 'Move p95 ms', 'Move p99 ms', '503 busy_retry', 'Targets', 'Skipped (modified)', 'Exec s', 'Rows/s', 'Wall s', 'Lock-timeout retries', 'Lock-wait samples', 'Runs pass'],
+        sameWs
+          .filter(([, , rs]) => rs.length > 0)
+          .map(([pacing, drawn, rs, scenario]) => [
+            pacing,
+            drawn,
+            scenario,
+            ...latency(rs, 'load.window.w1'),
+            String(sum(rs, 'load.window.w1.moves')),
+            cell(rs, 'load.window.w1.move_p95', 1, 1),
+            cell(rs, 'load.window.w1.move_p99', 1, 1),
+            String(sum(rs, 'load.window.w1.outcomes.503_busy_retry')),
+            cell(rs, 'job.total'),
+            cell(rs, 'job.outcome.skipped'),
+            cell(rs, 'job.exec_ms', 1000, 1),
+            cell(rs, 'job.rows_per_sec'),
+            cell(rs, 'job.wall_ms', 1000, 1),
+            cell(rs, 'job.chunks.retries.55P03'),
+            cell(rs, 'db.activity.waits.Lock'),
+            passes(rs),
+          ]),
+      ),
+    );
+  }
+
   const b5 = groups(runs, 'b5').sort((a, b) => Number(a[0].split('-')[1]) - Number(b[0].split('-')[1]));
   if (b5.length > 0) {
     sections.push(
@@ -144,8 +226,12 @@ async function main(): Promise<void> {
 
   const b6 = groups(runs, 'b6');
   if (b6.length > 0) {
+    // Targets per run, summed over its jobs (a whole-workspace job excludes deals already in its
+    // destination); every run should agree, and the heading shows each distinct total.
+    const totals = [...new Set(b6.flatMap(([, rs]) => rs.map((r) => Object.values((r.jobs as Record<string, Json>) ?? {}).reduce((n, j) => n + (get(j, 'total') ?? 0), 0))))];
+    const jobCount = [...new Set(b6.flatMap(([, rs]) => rs.map((r) => Object.keys((r.jobs as Json) ?? {}).length)))];
     sections.push(
-      '### B6 — Worker sweep (50k in W1 + whole-workspace jobs in W3–W6, 65,500 deals; load on W2)',
+      `### B6 — Worker sweep (50k in W1 + whole-workspace jobs in W3–W6: ${jobCount.join('/')} jobs, ${totals.map((t) => t.toLocaleString('en-US')).join(' / ')} deals; load on W2)`,
       table(
         ['Workers', 'Pacing', 'Makespan s', 'Aggregate rows/s', 'W1 exec s', 'W1 rows/s', 'W2 p95', 'W2 p99', 'W2 errors', 'W2 requests in window', 'Peak worker conns', 'Peak API conns', 'Lock waits', 'LWLock waits', 'IO waits', 'Runs pass'],
         b6.map(([v, rs]) => {
@@ -178,13 +264,14 @@ async function main(): Promise<void> {
     sections.push(
       '### B7 / B8 — Kill and resume (signal at moved_count ≥ 30,000)',
       table(
-        ['Signal', 'Moved at signal', 'Moved after session ended', 'Signal → session ended ms', 'Signal → new lease ms', 'Attempts', 'Exec s', 'Wall s', 'Moved', 'Runs pass'],
+        ['Signal', 'Moved at signal', 'Moved after session ended', 'Signal → session ended ms', 'Signal → new lease ms', 'Signal → completed s', 'Attempts', 'Exec s', 'Wall s', 'Moved', 'Runs pass'],
         recovery.map(([v, rs]) => [
           v.toUpperCase(),
           cell(rs, 'moved_at_signal'),
           cell(rs, 'moved_after_session_ended'),
           cell(rs, 'signal_to_session_end_ms'),
           cell(rs, 'signal_to_reclaim_ms'),
+          cell(rs, 'signal_to_completed_ms', 1000, 1),
           cell(rs, 'job.attempts'),
           cell(rs, 'job.exec_ms', 1000, 1),
           cell(rs, 'job.wall_ms', 1000, 1),
