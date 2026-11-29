@@ -3,8 +3,9 @@ import { adminUrl, REPO_MIGRATIONS, withClient } from '../helpers';
 
 /**
  * End-to-end check of the running docker-compose stack, run last by `make demo`:
- * the database is migrated, the API answers over the network, and every worker replica is up
- * and holding its connection. Proves the whole one-command sequence, not just its parts.
+ * the database is migrated, the API answers over the network, every worker replica is up and
+ * holding its connection, and a real bulk move submitted to the api service is executed by the
+ * separately running worker processes. Proves the whole one-command sequence, not just its parts.
  */
 const apiUrl = process.env.STACK_API_URL;
 const expectedWorkers = Number(process.env.EXPECTED_WORKERS ?? '2');
@@ -41,7 +42,7 @@ describe('running stack', () => {
     expect(rows.every((r) => r.n === 1)).toBe(true);
   });
 
-  // Read-only: this suite runs on every `make demo`, so it must not change the seeded data.
+  // Read-only: this suite runs on every `make demo`, so it never changes the seeded deals.
   it('serves the seeded workspaces through the Part 1 API, isolated from each other', async () => {
     const ids = await withClient(adminUrl(), async (c) => {
       const { rows } = await c.query<{ name: string; ws: number; stage: number }>(
@@ -70,6 +71,93 @@ describe('running stack', () => {
     expect(((await foreign.json()) as { error: { code: string } }).error.code).toBe('stage_not_found');
 
     expect((await list(acme.stage)).status).toBe(400);
+  });
+
+  // The composed API/worker boundary: the api service only records the job; a worker container
+  // must claim and execute it. Each run creates its own deal (in Globex, under an owner id no other
+  // row has), so the seeded deals stay untouched and only that deal matches the filter.
+  it('executes a submitted bulk move in a worker process: deal moved, transition and progress persisted', async () => {
+    const globex = await withClient(adminUrl(), async (c) => {
+      const { rows } = await c.query<{ ws: number; from: number; to: number }>(
+        `SELECT w.id::int AS ws,
+                min(s.id) FILTER (WHERE s.position = 1)::int AS "from",
+                min(s.id) FILTER (WHERE s.position = 2)::int AS "to"
+           FROM workspaces w JOIN stages s ON s.workspace_id = w.id WHERE w.name = 'Globex' GROUP BY 1`,
+      );
+      return rows[0]!;
+    });
+    const owner = Date.now(); // unique per run; a safe positive integer
+    const headers = { 'content-type': 'application/json', 'x-workspace-id': String(globex.ws) };
+
+    const created = await fetch(`${apiUrl}/opportunities`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: `stack check ${owner}`, stage_id: globex.from, owner_id: owner, value_cents: 1_000 }),
+    });
+    expect(created.status).toBe(201);
+    const deal = (await created.json()) as { id: number; stage_id: number; version: number };
+
+    const submitted = await fetch(`${apiUrl}/bulk-moves`, {
+      method: 'POST',
+      headers: { ...headers, 'idempotency-key': `stack-check-move-${owner}` },
+      body: JSON.stringify({ destination_stage_id: globex.to, filters: { owner_ids: [owner] } }),
+    });
+    expect(submitted.status).toBe(202);
+    const handle = (await submitted.json()) as { job_id: number; status: string; total_count: number };
+    expect(handle).toMatchObject({ status: 'queued', total_count: 1 });
+
+    // Bounded wait: a worker polls every second and the job is one item. 20 s leaves room for a
+    // slow machine without hiding a worker that never runs.
+    type Progress = Record<string, unknown> & { status: string };
+    const deadline = Date.now() + 20_000;
+    let progress: Progress;
+    for (;;) {
+      const res = await fetch(`${apiUrl}/bulk-moves/${handle.job_id}`, { headers });
+      expect(res.status).toBe(200);
+      progress = (await res.json()) as Progress;
+      if (progress.status === 'completed' || progress.status === 'failed') break;
+      if (Date.now() > deadline) {
+        throw new Error(`no worker completed job ${handle.job_id} within 20 s; last progress: ${JSON.stringify(progress)}`);
+      }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    expect(progress).toMatchObject({
+      status: 'completed',
+      health: 'completed',
+      total: 1,
+      moved: 1,
+      skipped: 0,
+      failed: 0,
+      pending: 0,
+      attempts: 0,
+      last_error: null,
+      lease_expires_at: null,
+    });
+    // started_at is written only by a worker's claim: the api service never claims jobs.
+    expect(progress.started_at).not.toBeNull();
+
+    const items = await fetch(`${apiUrl}/bulk-moves/${handle.job_id}/items`, { headers });
+    expect(await items.json()).toMatchObject({
+      data: [{ seq: 1, opportunity_id: deal.id, status: 'moved', reason: null }],
+      next_cursor: null,
+    });
+
+    // The deal is in the destination stage, with the version the compare-and-set wrote.
+    const page = await fetch(`${apiUrl}/stages/${globex.to}/opportunities?after_id=${deal.id - 1}&limit=1`, { headers });
+    expect(((await page.json()) as { data: unknown[] }).data).toEqual([
+      expect.objectContaining({ id: deal.id, stage_id: globex.to, version: deal.version + 1 }),
+    ]);
+
+    // Exactly one transition, written by the bulk job, from the source to the destination stage.
+    const transitions = await withClient(adminUrl(), async (c) => {
+      const { rows } = await c.query<{ source: string; job: number | null; from: number; to: number }>(
+        `SELECT source, bulk_job_id::int AS job, from_stage_id::int AS "from", to_stage_id::int AS "to"
+           FROM stage_transitions WHERE workspace_id = $1 AND opportunity_id = $2`,
+        [globex.ws, deal.id],
+      );
+      return rows;
+    });
+    expect(transitions).toEqual([{ source: 'bulk', job: handle.job_id, from: globex.from, to: globex.to }]);
   });
 
   // A zero-target submission under a fixed key: the first demo run creates a completed job,
