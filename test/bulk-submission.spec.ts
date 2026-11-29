@@ -6,8 +6,8 @@ import { canonicalJson, requestHash } from '../src/bulk-moves/canonical';
 import { createDomainFixture, type DomainFixture, httpClient, type HttpResult, startApi } from './api-harness';
 
 /**
- * POST /bulk-moves against real PostgreSQL: the submission transaction (Section 5), idempotency
- * (Section 7, T1/T2), snapshot materialization, zero targets, isolation and failure atomicity.
+ * POST /bulk-moves against real PostgreSQL: the submission transaction, idempotency
+ * (T1/T2), snapshot materialization, zero targets, isolation and failure atomicity.
  */
 
 interface Opp {
@@ -182,21 +182,6 @@ describe('POST /bulk-moves', () => {
         created_from: '2025-01-05T00:00:00.000Z',
       });
     });
-
-    it('wakes workers with NOTIFY bulk_jobs after commit', async () => {
-      const listener = new Client({ connectionString: fx.db.url });
-      await listener.connect();
-      try {
-        const payloads: string[] = [];
-        listener.on('notification', (n) => payloads.push(n.payload ?? ''));
-        await listener.query('LISTEN bulk_jobs');
-        const res = await submit({ destination_stage_id: fx.stage.a3, filters: { owner_ids: [11] } });
-        await waitFor(() => payloads.length > 0);
-        expect(payloads).toEqual([String(res.body.job_id)]);
-      } finally {
-        await listener.end();
-      }
-    });
   });
 
   // ---------------------------------------------------------------------------------------------
@@ -334,7 +319,7 @@ describe('POST /bulk-moves', () => {
     it('replays with the job’s current state, not the state at submission', async () => {
       const key = newKey();
       const first = await submit(body(), { key });
-      // Stand-in for a worker having claimed the job (M4).
+      // Stand-in for a worker having claimed the job.
       await fx.sql.query(
         `UPDATE bulk_jobs SET status = 'running', lease_token = gen_random_uuid(),
                 lease_expires_at = now() + interval '30 seconds', started_at = now() WHERE id = $1`,
@@ -403,31 +388,20 @@ describe('POST /bulk-moves', () => {
   describe('zero targets', () => {
     it('commits a completed job with total 0 and no items; a replay returns it', async () => {
       const key = newKey();
-      const listener = new Client({ connectionString: fx.db.url });
-      await listener.connect();
-      const payloads: string[] = [];
-      listener.on('notification', (n) => payloads.push(n.payload ?? ''));
-      await listener.query('LISTEN bulk_jobs');
-      try {
-        const zero = { destination_stage_id: fx.stage.a3, filters: { owner_ids: [999] } };
-        const res = await submit(zero, { key });
+      const zero = { destination_stage_id: fx.stage.a3, filters: { owner_ids: [999] } };
+      const res = await submit(zero, { key });
 
-        expect(res.status).toBe(202);
-        expect(res.body).toMatchObject({ status: 'completed', total_count: 0 });
-        const row = await job(res.body.job_id);
-        expect(row).toMatchObject({ status: 'completed', total_count: 0, lease_token: null });
-        expect(row.finished_at).toBeInstanceOf(Date);
-        expect(await items(res.body.job_id)).toEqual([]);
+      expect(res.status).toBe(202);
+      expect(res.body).toMatchObject({ status: 'completed', total_count: 0 });
+      const row = await job(res.body.job_id);
+      // Completed in the submission transaction: never claimable (worker-claim.spec.ts covers that).
+      expect(row).toMatchObject({ status: 'completed', total_count: 0, lease_token: null });
+      expect(row.finished_at).toBeInstanceOf(Date);
+      expect(await items(res.body.job_id)).toEqual([]);
 
-        const replay = await submit(zero, { key });
-        expect(replay.headers.get('idempotent-replayed')).toBe('true');
-        expect(replay.body).toEqual(res.body);
-
-        await new Promise((r) => setTimeout(r, 200));
-        expect(payloads).toEqual([]); // nothing for workers to do
-      } finally {
-        await listener.end();
-      }
+      const replay = await submit(zero, { key });
+      expect(replay.headers.get('idempotent-replayed')).toBe('true');
+      expect(replay.body).toEqual(res.body);
     });
   });
 
@@ -457,7 +431,7 @@ describe('POST /bulk-moves', () => {
   });
 
   // ---------------------------------------------------------------------------------------------
-  describe('snapshot semantics (D4: the target set is fixed at submission)', () => {
+  describe('snapshot semantics (the target set is fixed at submission)', () => {
     it('does not add deals created later, nor change items when a target is edited later', async () => {
       const target = await fx.addOpportunity(fx.ws.a, fx.stage.a1, 'snapshot-target');
       const res = await submit({ destination_stage_id: fx.stage.a3, filters: { stage_ids: [fx.stage.a1] } });
@@ -671,7 +645,7 @@ describe('POST /bulk-moves', () => {
   });
 
   // ---------------------------------------------------------------------------------------------
-  describe('submission pool (Section 10 bulkhead)', () => {
+  describe('submission pool (bulkhead)', () => {
     it('queues submissions on its own bounded pool; exhaustion is a quick 503, interactive traffic unaffected', async () => {
       const api = await startApi(fx.db.url, { SUBMISSION_ACQUIRE_TIMEOUT_MS: '300', INSTANCE_ID: 'pool-test' });
       const client = httpClient(api.base);
@@ -711,11 +685,3 @@ describe('POST /bulk-moves', () => {
     });
   });
 });
-
-async function waitFor(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!condition()) {
-    if (Date.now() > deadline) throw new Error('condition not met in time');
-    await new Promise((r) => setTimeout(r, 20));
-  }
-}

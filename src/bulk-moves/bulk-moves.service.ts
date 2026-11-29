@@ -36,7 +36,7 @@ export interface SubmissionResult {
 type Phase = 'before_commit' | 'commit' | 'committed';
 
 /**
- * POST /bulk-moves (Section 5). One READ COMMITTED transaction on the submission pool:
+ * POST /bulk-moves. One READ COMMITTED transaction on the submission pool:
  * job row + idempotency claim (destination checked by its FK), source-stage check, INSERT ...
  * SELECT of the target set, cap check, finalize, COMMIT. Idempotency is decided before any
  * validation that depends on mutable state, so a replay is judged only by key and request hash.
@@ -81,7 +81,7 @@ export class BulkMovesService {
 
       if (jobId === null) {
         // Duplicate key. End this transaction, then re-read with a fresh statement snapshot,
-        // which sees the winner's committed row (Section 7).
+        // which sees the winner's committed row.
         await client.query('ROLLBACK');
         const existing = await findJobByKey(client, workspaceId, idempotencyKey);
         if (!existing) throw new Error('idempotency key conflicted but no job row is visible');
@@ -109,8 +109,7 @@ export class BulkMovesService {
       phase = 'commit';
       await client.query('COMMIT');
       phase = 'committed';
-
-      if (job.status === 'queued') await this.notify(client, job.id);
+      // Workers find the new job by polling (WORKER_POLL_INTERVAL_MS); nothing is pushed to them.
       return { job, replayed: false };
     } catch (err) {
       if (phase === 'before_commit') {
@@ -164,15 +163,6 @@ export class BulkMovesService {
     if (!stageIds) return;
     const found = await existingStageIds(client, workspaceId, stageIds);
     if (stageIds.some((id) => !found.has(id))) throw Errors.invalidStageFilter();
-  }
-
-  /** Wake-up hint for workers, after COMMIT. Losing it costs one poll interval, never correctness. */
-  private async notify(client: PoolClient, jobId: number): Promise<void> {
-    try {
-      await client.query("SELECT pg_notify('bulk_jobs', $1)", [String(jobId)]);
-    } catch (err) {
-      this.logger.info('bulk_jobs notify failed (workers will poll)', { jobId, err: serializeError(err) }, 'BulkMoves');
-    }
   }
 
   private classify(err: unknown, phase: Phase): unknown {
