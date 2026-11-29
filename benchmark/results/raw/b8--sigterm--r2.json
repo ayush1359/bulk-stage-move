@@ -12,24 +12,25 @@
   "moved_at_signal": 30000,
   "moved_after_session_ended": 30500,
   "status_after_session_ended": "queued",
-  "signal_to_session_end_ms": 143,
-  "signal_to_reclaim_ms": 982,
-  "reclaimed_by": "105da7867c9a",
+  "signal_to_session_end_ms": 147,
+  "signal_to_reclaim_ms": 955,
+  "signal_to_completed_ms": 10772,
+  "reclaimed_by": "a7a5697ca47d",
   "reclaimed_by_restarted_owner": false,
   "owner_backend_before_signal": {
-    "pid": 20321,
+    "pid": 5403,
     "state": "idle",
     "in_transaction": false
   },
   "signalled_container_after": "false 0",
   "claims": [
     {
-      "at": "2026-11-29T06:19:22.179Z",
+      "at": "2026-11-29T15:25:57.355Z",
       "attempt": 0,
       "cursorSeq": 0
     },
     {
-      "at": "2026-11-29T06:19:38.344Z",
+      "at": "2026-11-29T15:26:13.460Z",
       "attempt": 0,
       "cursorSeq": 30500
     }
@@ -44,23 +45,23 @@
       "pending": 0
     },
     "attempts": 0,
-    "submit_ms": 184,
-    "queue_wait_ms": 861,
-    "first_progress_ms": 913,
-    "exec_ms": 26032,
-    "wall_ms": 26893,
-    "final_chunk_to_completion_ms": 213,
-    "rows_per_sec": 1921,
+    "submit_ms": 191,
+    "queue_wait_ms": 566,
+    "first_progress_ms": 617,
+    "exec_ms": 25926,
+    "wall_ms": 26492,
+    "final_chunk_to_completion_ms": 215,
+    "rows_per_sec": 1929,
     "chunks": {
       "chunks": 100,
       "rows": 50000,
       "ms": {
         "p50": 46,
-        "p95": 53,
-        "max": 63
+        "p95": 54,
+        "max": 60
       },
-      "firstCommitAt": "2026-11-29T06:19:22.224Z",
-      "lastCommitAt": "2026-11-29T06:19:47.991Z",
+      "firstCommitAt": "2026-11-29T15:25:57.400Z",
+      "lastCommitAt": "2026-11-29T15:26:23.060Z",
       "retries": {
         "57014": 0,
         "55P03": 0
@@ -80,7 +81,7 @@
     "completed_with_every_item_processed": true
   },
   "db": {
-    "wal_bytes": 89450472,
+    "wal_bytes": 89994128,
     "hot": {
       "opportunities": {
         "updates": 50000,
@@ -92,7 +93,7 @@
       },
       "bulk_job_items": {
         "updates": 50000,
-        "hot_ratio": 0.049
+        "hot_ratio": 0.05
       },
       "stage_transitions": {
         "updates": 0,
@@ -100,7 +101,7 @@
       }
     },
     "activity": {
-      "samples": 260,
+      "samples": 259,
       "peakConnections": {
         "bsm-api": 2,
         "bsm-api-submission": 1,
@@ -109,12 +110,12 @@
       "waits": {
         "Lock": 0,
         "LWLock": 0,
-        "IO": 1,
+        "IO": 3,
         "Client": 0,
         "IPC": 0,
         "CPU/none": 40
       },
-      "activeBackends": 34
+      "activeBackends": 39
     },
     "changed_workspaces": [
       "W1"

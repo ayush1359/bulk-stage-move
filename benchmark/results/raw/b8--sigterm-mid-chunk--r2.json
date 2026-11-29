@@ -12,24 +12,25 @@
   "moved_at_signal": 30500,
   "moved_after_session_ended": 31000,
   "status_after_session_ended": "queued",
-  "signal_to_session_end_ms": 739,
-  "signal_to_reclaim_ms": 1467,
-  "reclaimed_by": "105da7867c9a",
+  "signal_to_session_end_ms": 723,
+  "signal_to_reclaim_ms": 1421,
+  "signal_to_completed_ms": 11003,
+  "reclaimed_by": "a7a5697ca47d",
   "reclaimed_by_restarted_owner": false,
   "owner_backend_before_signal": {
-    "pid": 20476,
+    "pid": 5558,
     "state": "active",
     "in_transaction": true
   },
   "signalled_container_after": "false 0",
   "claims": [
     {
-      "at": "2026-11-29T06:20:06.977Z",
+      "at": "2026-11-29T15:26:42.252Z",
       "attempt": 0,
       "cursorSeq": 0
     },
     {
-      "at": "2026-11-29T06:20:24.132Z",
+      "at": "2026-11-29T15:26:59.389Z",
       "attempt": 0,
       "cursorSeq": 31000
     }
@@ -44,23 +45,23 @@
       "pending": 0
     },
     "attempts": 0,
-    "submit_ms": 177,
-    "queue_wait_ms": 584,
-    "first_progress_ms": 633,
-    "exec_ms": 26764,
-    "wall_ms": 27348,
-    "final_chunk_to_completion_ms": 204,
-    "rows_per_sec": 1868,
+    "submit_ms": 206,
+    "queue_wait_ms": 725,
+    "first_progress_ms": 777,
+    "exec_ms": 26731,
+    "wall_ms": 27456,
+    "final_chunk_to_completion_ms": 208,
+    "rows_per_sec": 1870,
     "chunks": {
       "chunks": 100,
       "rows": 50000,
       "ms": {
-        "p50": 47,
-        "p95": 57,
-        "max": 894
+        "p50": 48,
+        "p95": 56,
+        "max": 958
       },
-      "firstCommitAt": "2026-11-29T06:20:07.022Z",
-      "lastCommitAt": "2026-11-29T06:20:33.533Z",
+      "firstCommitAt": "2026-11-29T15:26:42.296Z",
+      "lastCommitAt": "2026-11-29T15:27:08.767Z",
       "retries": {
         "57014": 0,
         "55P03": 0
@@ -81,7 +82,7 @@
     "in_flight_chunk_as_documented": true
   },
   "db": {
-    "wal_bytes": 89765152,
+    "wal_bytes": 90317096,
     "hot": {
       "opportunities": {
         "updates": 50000,
@@ -101,21 +102,21 @@
       }
     },
     "activity": {
-      "samples": 264,
+      "samples": 268,
       "peakConnections": {
-        "bsm-api": 4,
+        "bsm-api": 2,
         "bsm-api-submission": 1,
         "bsm-worker": 2
       },
       "waits": {
-        "Lock": 8,
+        "Lock": 9,
         "LWLock": 0,
-        "IO": 1,
+        "IO": 5,
         "Client": 0,
         "IPC": 0,
-        "CPU/none": 36
+        "CPU/none": 41
       },
-      "activeBackends": 50
+      "activeBackends": 55
     },
     "changed_workspaces": [
       "W1"

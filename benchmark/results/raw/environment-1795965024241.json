@@ -1,0 +1,142 @@
+{
+  "recorded_at": "2026-11-29T15:10:24.249Z",
+  "cpu": "Apple M3 Pro",
+  "cores": "11",
+  "ram_bytes": "19327352832",
+  "os": "26.6.2",
+  "docker": "OrbStack 29.8.2; VM: 11 CPUs, 9434726400 bytes",
+  "postgres": "PostgreSQL 17.12 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+  "postgres_settings": [
+    {
+      "name": "DateStyle",
+      "setting": "ISO, MDY",
+      "unit": null,
+      "source": "configuration file"
+    },
+    {
+      "name": "TimeZone",
+      "setting": "UTC",
+      "unit": null,
+      "source": "configuration file"
+    },
+    {
+      "name": "application_name",
+      "setting": "bsm-bench-tool",
+      "unit": null,
+      "source": "client"
+    },
+    {
+      "name": "autovacuum",
+      "setting": "on",
+      "unit": null,
+      "source": "default"
+    },
+    {
+      "name": "checkpoint_timeout",
+      "setting": "300",
+      "unit": "s",
+      "source": "default"
+    },
+    {
+      "name": "client_encoding",
+      "setting": "UTF8",
+      "unit": null,
+      "source": "client"
+    },
+    {
+      "name": "default_text_search_config",
+      "setting": "pg_catalog.english",
+      "unit": null,
+      "source": "configuration file"
+    },
+    {
+      "name": "dynamic_shared_memory_type",
+      "setting": "posix",
+      "unit": null,
+      "source": "configuration file"
+    },
+    {
+      "name": "lc_messages",
+      "setting": "en_US.utf8",
+      "unit": null,
+      "source": "configuration file"
+    },
+    {
+      "name": "lc_monetary",
+      "setting": "en_US.utf8",
+      "unit": null,
+      "source": "configuration file"
+    },
+    {
+      "name": "lc_numeric",
+      "setting": "en_US.utf8",
+      "unit": null,
+      "source": "configuration file"
+    },
+    {
+      "name": "lc_time",
+      "setting": "en_US.utf8",
+      "unit": null,
+      "source": "configuration file"
+    },
+    {
+      "name": "listen_addresses",
+      "setting": "*",
+      "unit": null,
+      "source": "configuration file"
+    },
+    {
+      "name": "log_timezone",
+      "setting": "UTC",
+      "unit": null,
+      "source": "configuration file"
+    },
+    {
+      "name": "max_connections",
+      "setting": "100",
+      "unit": null,
+      "source": "configuration file"
+    },
+    {
+      "name": "max_wal_size",
+      "setting": "1024",
+      "unit": "MB",
+      "source": "configuration file"
+    },
+    {
+      "name": "min_wal_size",
+      "setting": "80",
+      "unit": "MB",
+      "source": "configuration file"
+    },
+    {
+      "name": "shared_buffers",
+      "setting": "16384",
+      "unit": "8kB",
+      "source": "configuration file"
+    },
+    {
+      "name": "synchronous_commit",
+      "setting": "on",
+      "unit": null,
+      "source": "default"
+    },
+    {
+      "name": "wal_level",
+      "setting": "replica",
+      "unit": null,
+      "source": "default"
+    },
+    {
+      "name": "work_mem",
+      "setting": "4096",
+      "unit": "kB",
+      "source": "default"
+    }
+  ],
+  "app_node": "v24.22.3",
+  "tool_node": "v24.18.0",
+  "git_commit": "ec1a2a24de012cbab18ebd46018e8e0abd5cc276",
+  "load_generator": "k6 (constant-arrival-rate) in a container on the same machine",
+  "interactive_mix": "70% GET /stages/:id/opportunities?limit=50&after_id=…, 30% POST /opportunities/:id/move; 50 req/s per workspace; 20 s windows"
+}

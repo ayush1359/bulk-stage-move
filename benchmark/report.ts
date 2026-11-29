@@ -36,6 +36,8 @@ function spread(raw: number[], scale = 1, digits = 0): string {
 }
 
 const sum = (runs: Run[], path: string): number => runs.reduce((n, r) => n + (get(r, path) ?? 0), 0);
+/** Like sum, but '–' when no run recorded the value (older runs lack fields added later). */
+const total = (runs: Run[], path: string): string => (runs.some((r) => get(r, path) !== null) ? String(sum(runs, path)) : '–');
 const passes = (runs: Run[]): string => `${runs.filter((r) => r.passed).length}/${runs.length}`;
 
 function table(header: string[], rows: string[][]): string {
@@ -182,7 +184,7 @@ async function main(): Promise<void> {
             drawn,
             scenario,
             ...latency(rs, 'load.window.w1'),
-            String(sum(rs, 'load.window.w1.moves')),
+            total(rs, 'load.window.w1.moves'),
             cell(rs, 'load.window.w1.move_p95', 1, 1),
             cell(rs, 'load.window.w1.move_p99', 1, 1),
             String(sum(rs, 'load.window.w1.outcomes.503_busy_retry')),

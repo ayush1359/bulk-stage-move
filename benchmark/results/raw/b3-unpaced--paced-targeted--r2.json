@@ -1,0 +1,133 @@
+{
+  "scenario": "b3-unpaced",
+  "rep": 2,
+  "variant": "paced-targeted",
+  "config": {
+    "workers": 2,
+    "chunkSize": 500,
+    "pacingRowsPerSec": 2000
+  },
+  "targeted_sample": true,
+  "job": {
+    "job_id": 13,
+    "total": 49973,
+    "outcome": {
+      "moved": 49804,
+      "skipped": 169,
+      "failed": 0,
+      "pending": 0
+    },
+    "attempts": 0,
+    "submit_ms": 198,
+    "queue_wait_ms": 658,
+    "first_progress_ms": 721,
+    "exec_ms": 25140,
+    "wall_ms": 25798,
+    "final_chunk_to_completion_ms": 206,
+    "rows_per_sec": 1988,
+    "chunks": {
+      "chunks": 100,
+      "rows": 49973,
+      "ms": {
+        "p50": 41,
+        "p95": 48,
+        "max": 55
+      },
+      "firstCommitAt": "2026-11-29T15:04:02.221Z",
+      "lastCommitAt": "2026-11-29T15:04:27.092Z",
+      "retries": {
+        "57014": 0,
+        "55P03": 0
+      },
+      "inProcessRetries": 0,
+      "yields": {
+        "time_slice": 1
+      },
+      "claims": 2
+    }
+  },
+  "load": {
+    "rate_per_workspace": 50,
+    "duration": "40s",
+    "dropped_iterations": 0,
+    "window": {
+      "w1": {
+        "from": "2026-11-29T15:04:02.158Z",
+        "to": "2026-11-29T15:04:27.298Z",
+        "requests": 1257,
+        "achieved_rps": 50,
+        "p50": 1.5,
+        "p95": 5.8,
+        "p99": 7.1,
+        "max": 10.5,
+        "list_p99": 3.7,
+        "moves": 351,
+        "move_p95": 7,
+        "move_p99": 7.8,
+        "error_rate": 0,
+        "outcomes": {
+          "2xx": 1257,
+          "503_busy_retry": 0,
+          "4xx": 0,
+          "5xx_other": 0,
+          "timeout_or_network": 0
+        }
+      }
+    },
+    "whole_run": {
+      "w1": {
+        "requests": 2001,
+        "p50": 2.2,
+        "p95": 6.6,
+        "p99": 8.8,
+        "error_rate": 0
+      }
+    }
+  },
+  "db": {
+    "wal_bytes": 91224232,
+    "hot": {
+      "opportunities": {
+        "updates": 50318,
+        "hot_ratio": 0
+      },
+      "bulk_jobs": {
+        "updates": 206,
+        "hot_ratio": 0.981
+      },
+      "bulk_job_items": {
+        "updates": 49973,
+        "hot_ratio": 0.049
+      },
+      "stage_transitions": {
+        "updates": 0,
+        "hot_ratio": null
+      }
+    },
+    "activity": {
+      "samples": 391,
+      "peakConnections": {
+        "bsm-api": 5,
+        "bsm-api-submission": 1,
+        "bsm-worker": 2
+      },
+      "waits": {
+        "Lock": 0,
+        "LWLock": 0,
+        "IO": 13,
+        "Client": 0,
+        "IPC": 0,
+        "CPU/none": 39
+      },
+      "activeBackends": 63
+    },
+    "changed_workspaces": [
+      "W1"
+    ],
+    "unexpected_changes": [],
+    "stage_arithmetic_mismatches": [],
+    "invariant_violations": [],
+    "jobs_not_terminal": 0
+  },
+  "passed": true
+}
