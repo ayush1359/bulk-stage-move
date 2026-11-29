@@ -92,10 +92,10 @@ bench-reset: bench-db ## Recreate bsm_bench from the template (discard a run's c
 bench-verify: bench-db ## Invariant checks on bsm_bench; exits 1 on any violation
 	node dist-bench/benchmark/invariants.js
 
-bench-b%: bench-seed ## One scenario, e.g. make bench-b3 REPS=3 (b1 b2 b2-submit b3 … b8)
+bench-b%: bench-seed ## One scenario, e.g. make bench-b3 REPS=3 (b1 b2 b2-submit b2-unpaced b3 b3-unpaced … b8)
 	node dist-bench/benchmark/run.js b$* --reps $(REPS)
 
-bench-all: bench-seed ## Every scenario, REPS repetitions each (about an hour with REPS=3)
+bench-all: bench-seed ## Every scenario, REPS repetitions each (roughly 70 minutes with REPS=3)
 	node dist-bench/benchmark/run.js all --reps $(REPS)
 
 bench-report: ## Tables (median [min-max]) from benchmark/results/raw -> results/summary.md

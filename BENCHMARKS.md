@@ -13,13 +13,50 @@
 > guarantees for any production deployment.
 
 Every number comes from a scripted run of `benchmark/run.ts` against a fresh copy of the same
-seeded dataset. Each configuration ran **3 times**, and tables show **median [min–max]** over the
-runs; a single value means all runs agreed. All 96 runs passed every correctness check. Raw
-per-run output, including the `EXPLAIN (ANALYZE, BUFFERS)` of every target statement, is in
-[`benchmark/results/raw/`](benchmark/results/raw/). `make bench-report` regenerates every
-result table from it, and the output matches this document.
+seeded dataset. Most configurations ran **3 times** (the unpaced same-workspace runs 5 times,
+because their windows are short), and tables show **median [min–max]** over the runs; a single
+value means all runs agreed. All 114 recorded runs passed every correctness check (one further
+run failed a harness check and is kept, with its explanation, under
+[Harness issues](#harness-issues)). Raw per-run output is in
+[`benchmark/results/raw/`](benchmark/results/raw/), and `make bench-report` regenerates every
+table in this document from it.
 
-**How to read the results.** The text keeps four kinds of statement apart:
+## Summary
+
+Each value comes from paired timestamps of the same run (for example `finished_at − created_at`
+of one job, on the database clock), never from adding medians of separate components. Latency is
+over the requests completed while the job was executing.
+
+| Measurement | Scenario | Runs | Result: median [min–max] | Note |
+|---|---|---|---|---|
+| 50k move, paced (2,000 rows/s): created → finished | b2 baseline | 3 | 26.0 [25.9–26.1] s (1983 [1982–1983] rows/s during execution) | Pacing-bound: the rate is the pacing cap |
+| 50k move, unpaced: created → finished | b2-unpaced alone | 3 | 3.0 [2.8–3.2] s (22502 [20747–22727] rows/s during execution) | No interactive load; one job on one worker |
+| 50k move, unpaced, same-workspace load: created → finished | b3-unpaced unpaced | 5 | 2.9 [2.8–3.4] s (22290 [21813–23310] rows/s during execution) | 50 req/s on W1 during the job |
+| 50k submission, idle | b2-submit full-idle | 3 | 176 [172–204] ms | Client send → 202; one submission per run |
+| 50k submission, under W1 load | b2-submit full-load | 3 | 229 [204–233] ms | Client send → 202; one per run; 49999 [49997–49999] targets (interactive moves before the snapshot) |
+| Same workspace (W1), paced job | b3 w1-load | 3 | p95 6.0 [5.8–6.3] · p99 8.7 [7.4–8.8] ms; 3003 requests, 0 × 503 | Requests completed during execution |
+| Same workspace (W1), unpaced job | b3-unpaced unpaced | 5 | p95 4.2 [4.2–4.6] · p99 6.8 [5.2–14.9] ms; 559 requests, 0 × 503 | Execution lasts ~2-3 s: few requests per run |
+| Same workspace (W1), unpaced, moves on target deals | b3-unpaced unpaced-targeted | 5 | p95 3.6 [3.5–4.4] · p99 5.0 [4.7–6.6] ms; 569 requests, 0 × 503 | Moves and cursors drawn from the job's target set |
+| Same workspace (W1), paced, moves on target deals | b3-unpaced paced-targeted | 5 | p95 5.8 [5.6–6.8] · p99 8.2 [7.1–69.6] ms; 6287 requests, 0 × 503 | Comparison for the targeted unpaced run |
+| Other workspace (W2), paced job | b4 w2-load | 3 | p95 5.8 [5.6–6.3] · p99 7.3 [7.3–12.3] ms; 3003 requests, 0 × 503 | Requests completed during execution |
+| Other workspace (W2), unpaced jobs | b6 workers-2-pacing-off | 3 | p95 3.9 [3.6–5.3] · p99 5.9 [4.1–6.8] ms; 336 requests, 0 × 503 | Five concurrent jobs (B6), not B4; ~3 s window |
+| SIGKILL at 30,000 moved → job completed | b7 sigkill | 3 | 40.0 [39.9–40.0] s | Database clock; includes the 30 s lease expiry |
+| SIGKILL inside a chunk → job completed | b7 sigkill-mid-chunk | 3 | 39.4 [39.4–39.6] s | Database clock; includes the 30 s lease expiry |
+| SIGTERM at 30,000 moved → job completed | b8 sigterm | 3 | 10.8 [10.8–10.9] s | Database clock; graceful yield, no lease wait |
+| SIGTERM inside a chunk → job completed | b8 sigterm-mid-chunk | 3 | 11.1 [11.0–11.1] s | Database clock; graceful yield, no lease wait |
+
+- **Paced versus unpaced throughput.** The paced 1,983 rows/s is the 2,000 rows/s pacing cap,
+  less per-chunk overhead: it measures the configuration, not the system. The unpaced rate
+  (about 20,700–22,700 rows/s for one job) is what one worker achieved on this laptop, alone, for
+  about 2.2 s of execution.
+- **Sample sizes.** An unpaced job executes for about 2.2 s, so its latency windows hold about
+  110 requests per run (559–569 over 5 runs); their p99 rests on a handful of samples. The paced
+  windows hold about 1,000–1,260 requests per run.
+- **Kill → completed** includes the remaining 19,500 deals at the paced rate (about 10 s). After
+  SIGKILL it also includes the 30 s lease expiry; after SIGTERM, about 1 s until another worker
+  claims the job.
+
+**How to read the rest.** The text keeps four kinds of statement apart:
 
 - **Observed:** a value in a results table, measured on the laptop.
 - **Comparison:** a difference between two configurations measured on the same machine in the
@@ -36,11 +73,11 @@ result table from it, and the output matches this document.
 | Machine | Apple M3 Pro, 11 cores, 18 GiB RAM, internal SSD (Apple Fabric), macOS 26.6.2 |
 | Docker | OrbStack 29.8.2. One Linux VM with 11 CPUs and 8.8 GiB; no per-container limits |
 | PostgreSQL | 17.12 (`postgres:17-alpine`), image defaults: `shared_buffers` 128 MB, `max_wal_size` 1 GB, `synchronous_commit` on, `work_mem` 4 MB, autovacuum on, `max_connections` 100 |
-| Application | The production image (`bulk-stage-move:local`, Node v24.22.3) built from commit `8bdc9f8`, through docker compose. No application code has changed since (`git diff 8bdc9f8 -- src migrations Dockerfile docker-compose.yml` is empty) |
+| Application | The production image (`bulk-stage-move:local`, Node v24.22.3), through docker compose. Two sessions: B1–B6 at commit `8bdc9f8`; B2 unpaced, B3 unpaced, B7 and B8 at `ec1a2a2`/`44db058`. Between them the application changed only by comments and the removal of a post-commit `pg_notify` that nothing listened to |
 | Topology | API ×1 (interactive pool 5, submission pool 2), worker ×2 (1 connection each) unless a run varies it |
 | Load generator | k6 2.4.0 (`grafana/k6@sha256:3d8e5c7f…`), `constant-arrival-rate` (an open model), in a container on the same network and machine |
 | Harness | Node v24.18.0 on the host (`benchmark/`, built to `dist-bench/`) |
-| Also running | Idle containers of two unrelated projects (under 2% CPU each, about 2 GB RAM in total). They were not stopped |
+| Also running | Idle containers of two unrelated projects (under 2% CPU each, about 2 GB RAM in total), in both sessions. They were not stopped. In the second session the development stack of this repository was stopped; whether it was running in the first was not recorded |
 
 The benchmark stack is a separate compose project (`bsm-bench`) with its own PostgreSQL volume, on
 ports 5434 and 3001, so the development database is never touched. Recorded per invocation in
@@ -93,7 +130,7 @@ of that, about half each time.
 - **Same starting state:** every run recreates `bsm_bench` from the seeded template (a file copy,
   under 0.5 s), restarts the API and workers with the run's configuration, and takes a checkpoint.
 - **Warm-up:** 5 s of read-only interactive traffic (no moves, so the data is still identical).
-- **Interactive workload** (the architecture's Section 14): 70% `GET /stages/:id/opportunities?limit=50&after_id=…`
+- **Interactive workload:** 70% `GET /stages/:id/opportunities?limit=50&after_id=…`
   and 30% `POST /opportunities/:id/move`. Stages and deals are drawn at random: the deals from a
   fixed 5,000-deal sample of the workspace (W2 has only 3,500, all of them), the stages from all of
   its stages. The rate is 50 req/s per loaded workspace.
@@ -124,23 +161,23 @@ of that, about half each time.
 
 ## Scenarios
 
-| Scenario | Question | Configuration | Architecture Section 14 |
-|---|---|---|---|
-| B1 interactive baseline | Interactive latency with no bulk work | Load on W1, then on W2; no job | B3/B4 "without B1 running" |
-| B2 50k bulk move | Execution time, throughput, chunk cost, WAL, HOT | W1 `full` target alone | B1 |
-| B2 submission latency | How long `POST /bulk-moves` takes, separately from execution | small / medium / full; idle, under load, 2 and 4 concurrent; workers stopped | B2 |
-| B3 same-workspace | Does a job hurt its own workspace's interactive traffic? | Load on W1 while W1's 50k job runs | B3 |
-| B4 cross-workspace | Does a job hurt another workspace? | Load on W2 while W1's 50k job runs | B4 |
-| B5 chunk-size sweep | Effect of chunk size on chunk duration, throughput and latency | Chunk 100, 250, 500, 1000, 2000; load on W1 and W2 | B5 |
-| B6 worker sweep | Effect of the worker count and of pacing | 1, 2, 4 workers × pacing on/off; 5 jobs (65,500 deals); load on W2 | B6 |
-| B7 SIGKILL | Crash recovery through lease expiry | Kill a worker at 30,000 moved | B7 |
-| B8 SIGTERM | Graceful shutdown and yield | Signal a worker at 30,000 moved | B7 |
-| After every run | Correctness | Invariant checks, workspace hashes, stage-count arithmetic | B8 |
+| Scenario | Question | Configuration |
+|---|---|---|
+| B1 interactive baseline | Interactive latency with no bulk work | Load on W1, then on W2; no job |
+| B2 50k bulk move | Execution time, throughput, chunk cost, WAL, HOT | W1 `full` target alone, paced |
+| B2 unpaced | The same move without pacing | W1 `full` target alone, pacing off |
+| B2 submission latency | How long `POST /bulk-moves` takes, separately from execution | small / medium / full; idle, under load, 2 and 4 concurrent; workers stopped |
+| B3 same-workspace | Does a paced job hurt its own workspace's interactive traffic? | Load on W1 while W1's 50k job runs |
+| B3 unpaced | The same without pacing, and with moves aimed at the job's own deals | Load on W1; pacing off (B3 workload, and target-set workload); target-set workload paced, for comparison |
+| B4 cross-workspace | Does a job hurt another workspace? | Load on W2 while W1's 50k job runs |
+| B5 chunk-size sweep | Effect of chunk size on chunk duration, throughput and latency | Chunk 100, 250, 500, 1000, 2000; load on W1 and W2 |
+| B6 worker sweep | Effect of the worker count and of pacing | 1, 2, 4 workers × pacing on/off; 5 jobs, 63,240 deals (from the runs); load on W2 |
+| B7 SIGKILL | Crash recovery through lease expiry | Kill a worker at 30,000 moved |
+| B8 SIGTERM | Graceful shutdown and yield | Signal a worker at 30,000 moved |
+| After every run | Correctness | Invariant checks, workspace hashes, stage-count arithmetic |
 
-The scenario numbers follow the M8 brief. The architecture document (the frozen design baseline,
-not included in this repository) numbers the same
-experiments differently, as the last column shows; all of them are covered. "Pacing off" is run
-as 1,000,000 rows/s, because the configuration does not accept 0.
+"Pacing off" is run as 1,000,000 rows/s, because the configuration does not accept 0; no job
+comes close to that rate. Pacing off is a measurement setting, not a recommended configuration.
 
 ## Reproduce
 
@@ -151,14 +188,16 @@ SIGKILL and SIGTERM, and runs k6 in a container.
 make bench-seed            # benchmark PostgreSQL + dataset, verified (kept if already built)
 make bench-b1              # interactive baseline, W1 then W2           (REPS=3 by default)
 make bench-b2              # the 50k move alone
+make bench-b2-unpaced      # the 50k move alone, pacing off
 make bench-b2-submit       # submission latency: 3 sizes × idle / load / 2 / 4 concurrent
 make bench-b3              # load on W1 while W1's 50k job runs
+make bench-b3-unpaced REPS=5   # the same without pacing, B3 and target-set workloads, + paced target-set
 make bench-b4              # load on W2 while W1's 50k job runs
 make bench-b5              # chunk sizes 100, 250, 500, 1000, 2000 (load on W1 and W2)
 make bench-b6              # 1, 2, 4 workers × pacing on/off
 make bench-b7              # SIGKILL at 30,000 moved (as it lands, and pinned mid-chunk)
 make bench-b8              # SIGTERM at 30,000 moved (as it lands, and pinned mid-chunk)
-make bench-all             # all of the above (about an hour with REPS=3)
+make bench-all             # all of the above (roughly 70 minutes with REPS=3, estimated)
 make bench-report          # regenerate the tables below from benchmark/results/raw
 make bench-verify          # invariant checks on bsm_bench; exits 1 on a violation
 make bench-reset           # recreate bsm_bench from the template
@@ -173,16 +212,18 @@ database whose name is not `bsm_bench` or `bsm_bench_*`.
 
 | File | Contents |
 |---|---|
-| `raw/<scenario>--<variant>--r<rep>.json` | One file per run (96): configuration, plans, job timings and chunk statistics, k6 latencies inside the window, database measurements, every check, `passed` |
-| `raw/environment-<ms>.json` | Hardware, OS, Docker, PostgreSQL version and settings, Node versions, load generator and git commit, one per invocation (4). `git_commit` is the HEAD at run time, `8bdc9f8`. The harness was then uncommitted work, committed afterwards as `166a52e` |
+| `raw/<scenario>--<variant>--r<rep>.json` | One file per run (114): configuration, plans, job timings and chunk statistics, k6 latencies inside the window, database measurements, every check, `passed` |
+| `raw/environment-<ms>.json` | Hardware, OS, Docker, PostgreSQL version and settings, Node versions, load generator and git commit, one per invocation (9). `git_commit` is the HEAD at run time. In the first session (`8bdc9f8`) the harness was uncommitted work, committed afterwards as `166a52e`; in the second, the harness was committed before the runs |
+| `excluded/` | A run kept out of the tables, with the reason in [Harness issues](#harness-issues) |
 | `dataset.json` | Dataset fingerprint, per-workspace distribution, generation timings, target counts |
 | `summary.md` | The result tables, generated by `make bench-report` |
 
 ## Results
 
 Latency is in ms. "errors" means non-2xx responses plus timeouts, over the requests inside the
-window. "requests" is summed over the 3 runs. In every run, k6 sustained the offered 50 req/s per
-workspace with no dropped iterations and no timeouts.
+window. "requests" is summed over the runs. In every run, k6 sustained the offered 50 req/s per
+workspace with no dropped iterations and no timeouts. A "–" means the runs did not record that
+value (fields added for the second session).
 
 ### B1 — Interactive baseline (no bulk job)
 
@@ -227,6 +268,21 @@ workspace with no dropped iterations and no timeouts.
 | No bulk job | W2 | 2.9 [2.7–3.0] | 7.6 [7.4–7.8] | 9.5 [9.3–9.5] | 21.3 [18.4–35.5] | 0.00% | 3002 | 0 | – | 3/3 |
 | W1 job running (B4) | W2 | 1.6 [1.6–2.0] | 5.8 [5.6–6.3] | 7.3 [7.3–12.3] | 20.3 [11.7–96.9] | 0.00% | 3003 | 0 | 1986 [1983–1986] | 3/3 |
 
+### B2 unpaced — 50,000-deal bulk move alone, pacing off (2 workers, chunk 500)
+
+| Config | Submit ms | Queue wait ms | First progress ms | Exec s | Rows/s | Chunks | Chunk p50 ms | Chunk p95 ms | Last chunk → completed ms | Wall s | Moved | Runs pass |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| alone | 182 [178–243] | 773 [622–837] | 824 [688–874] | 2.2 [2.2–2.4] | 22502 [20747–22727] | 100 | 22 [21–22] | 27 [26–35] | 0 | 3.0 [2.8–3.2] | 50000 | 3/3 |
+
+### B3 unpaced — same-workspace interference with and without pacing (load on W1, 50 req/s)
+
+| Pacing | Deals drawn from | Scenario | p50 ms | p95 ms | p99 ms | max ms | errors | requests | Moves | Move p95 ms | Move p99 ms | 503 busy_retry | Targets | Skipped (modified) | Exec s | Rows/s | Wall s | Lock-timeout retries | Lock-wait samples | Runs pass |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| paced | all of W1 | b3 | 1.6 [1.6–1.7] | 6.0 [5.8–6.3] | 8.7 [7.4–8.8] | 25.1 [16.4–26.5] | 0.00% | 3003 | – | – | 9.6 [8.0–10.1] | 0 | 50000 | 20 [12–22] | 25.2 [25.2–25.2] | 1985 [1983–1986] | 26.0 [25.9–26.0] | 0 | 0 | 3/3 |
+| off | all of W1 | b3-unpaced | 1.0 [0.9–1.3] | 4.2 [4.2–4.6] | 6.8 [5.2–14.9] | 8.7 [5.9–29.1] | 0.00% | 559 | 170 | 5.4 [4.8–8.1] | 6.8 [5.9–8.7] | 0 | 49996 [49995–50000] | 2 [0–3] | 2.2 [2.1–2.3] | 22290 [21813–23310] | 2.9 [2.8–3.4] | 0 | 0 | 5/5 |
+| off | target set | b3-unpaced | 0.9 [0.8–1.1] | 3.6 [3.5–4.4] | 5.0 [4.7–6.6] | 8.2 [5.1–10.0] | 0.00% | 569 | 162 | 4.8 [4.0–6.6] | 8.2 [5.1–10.0] | 0 | 49965 [49958–49969] | 26 [19–35] | 2.3 [2.2–2.4] | 21839 [20940–22911] | 3.0 [2.9–3.0] | 0 | 0 | 5/5 |
+| paced | target set | b3-unpaced | 1.6 [1.5–1.8] | 5.8 [5.6–6.8] | 8.2 [7.1–69.6] | 25.1 [10.5–196.6] | 0.00% | 6287 | 1782 | 7.2 [7.0–11.7] | 12.0 [7.8–76.8] | 0 | 49960 [49958–49973] | 168 [160–180] | 25.1 [25.1–25.2] | 1987 [1982–1989] | 25.8 [25.6–25.9] | 0 | 0 | 5/5 |
+
 ### B5 — Chunk-size sweep (2 workers, 2,000 rows/s, load on W1 and W2 at once)
 
 | Chunk | Exec s | Rows/s | Chunk p50 ms | Chunk p95 ms | W1 p95 | W1 p99 | W2 p95 | W2 p99 | W1 503s | Lock-timeout retries | Lock-wait samples | Runs pass |
@@ -237,7 +293,7 @@ workspace with no dropped iterations and no timeouts.
 | 1000 | 25.1 [25.1–25.1] | 1992 [1991–1992] | 58 [57–60] | 72 [69–76] | 7.3 [7.2–7.6] | 9.2 [9.1–10.1] | 6.8 [6.7–6.9] | 8.5 [8.3–9.1] | 0 | 0 | 0 | 3/3 |
 | 2000 | 25.1 [25.1–25.1] | 1994 [1993–1994] | 91 [88–92] | 107 [104–116] | 7.6 [7.4–7.6] | 9.9 [9.2–10.0] | 7.3 [7.0–7.3] | 9.3 [9.1–9.8] | 0 | 0 | 0 | 3/3 |
 
-### B6 — Worker sweep (50k in W1 + whole-workspace jobs in W3–W6, 65,500 deals; load on W2)
+### B6 — Worker sweep (50k in W1 + whole-workspace jobs in W3–W6: 5 jobs, 63,240 deals; load on W2)
 
 | Workers | Pacing | Makespan s | Aggregate rows/s | W1 exec s | W1 rows/s | W2 p95 | W2 p99 | W2 errors | W2 requests in window | Peak worker conns | Peak API conns | Lock waits | LWLock waits | IO waits | Runs pass |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -250,12 +306,12 @@ workspace with no dropped iterations and no timeouts.
 
 ### B7 / B8 — Kill and resume (signal at moved_count ≥ 30,000)
 
-| Signal | Moved at signal | Moved after session ended | Signal → session ended ms | Signal → new lease ms | Attempts | Exec s | Wall s | Moved | Runs pass |
-|---|---|---|---|---|---|---|---|---|---|
-| SIGKILL | 30000 | 30500 | 151 [138–195] | 30188 [30105–30251] | 1 | 55.2 [55.1–55.3] | 55.9 [55.8–55.9] | 50000 | 3/3 |
-| SIGKILL-MID-CHUNK | 30500 | 30500 | 1662 [1660–1853] | 29631 [29570–29689] | 1 | 55.1 [55.1–55.1] | 55.9 [55.6–56.0] | 50000 | 3/3 |
-| SIGTERM | 30000 | 30500 | 169 [143–179] | 1020 [982–1042] | 0 | 26.1 [26.0–26.1] | 26.9 [26.9–26.9] | 50000 | 3/3 |
-| SIGTERM-MID-CHUNK | 30500 | 31000 | 711 [672–739] | 1532 [1467–1590] | 0 | 26.8 [26.8–26.8] | 27.6 [27.3–27.7] | 50000 | 3/3 |
+| Signal | Moved at signal | Moved after session ended | Signal → session ended ms | Signal → new lease ms | Signal → completed s | Attempts | Exec s | Wall s | Moved | Runs pass |
+|---|---|---|---|---|---|---|---|---|---|---|
+| SIGKILL | 30000 | 30500 | 171 [143–180] | 30118 [30067–30142] | 40.0 [39.9–40.0] | 1 | 55.2 [55.1–55.2] | 55.9 [55.9–56.0] | 50000 | 3/3 |
+| SIGKILL-MID-CHUNK | 30500 | 30500 | 1633 [1632–1671] | 29570 [29528–29806] | 39.4 [39.4–39.6] | 1 | 55.1 [55.1–55.3] | 55.7 [55.7–55.9] | 50000 | 3/3 |
+| SIGTERM | 30000 | 30500 | 175 [147–191] | 990 [955–1040] | 10.8 [10.8–10.9] | 0 | 25.9 [25.9–26.0] | 26.5 [26.4–26.7] | 50000 | 3/3 |
+| SIGTERM-MID-CHUNK | 30500 | 31000 | 681 [679–723] | 1530 [1421–1550] | 11.1 [11.0–11.1] | 0 | 26.7 [26.7–26.7] | 27.5 [27.5–27.6] | 50000 | 3/3 |
 
 ### Correctness after every run
 
@@ -264,24 +320,14 @@ workspace with no dropped iterations and no timeouts.
 | b1 | 6 | 0 | 0 | 0 | 6/6 |
 | b2 | 3 | 0 | 0 | 0 | 3/3 |
 | b2-submit | 36 | 0 | 0 | 0 | 36/36 |
+| b2-unpaced | 3 | 0 | 0 | 0 | 3/3 |
 | b3 | 3 | 0 | 0 | 0 | 3/3 |
+| b3-unpaced | 15 | 0 | 0 | 0 | 15/15 |
 | b4 | 3 | 0 | 0 | 0 | 3/3 |
 | b5 | 15 | 0 | 0 | 0 | 15/15 |
 | b6 | 18 | 0 | 0 | 0 | 18/18 |
 | b7 | 6 | 0 | 0 | 0 | 6/6 |
 | b8 | 6 | 0 | 0 | 0 | 6/6 |
-
-B7 and B8 each run two variants:
-- **As it lands:** the signal is sent the moment `moved_count` reaches 30,000.
-- **Mid-chunk:** a test session holds the row of item 30,501, so the worker has committed exactly
-  30,500 and is provably blocked inside its next chunk's transaction when the signal arrives.
-  PostgreSQL reports it `active`, in a transaction.
-
-The B7/B8 runs above were made after these variants were added. The first mid-chunk SIGTERM
-attempt failed because of a harness bug: `docker stop` blocks until the container has exited, so
-the row was released too late. The worker hit `lock_timeout` and, correctly, scheduled a job-level
-retry. The harness now sends SIGTERM with `docker kill --signal TERM`, releases the row, and then
-waits for the exit.
 
 ## Interpretation
 
@@ -302,15 +348,17 @@ is in the tables above or in the raw files.
   - Throughput is the 2,000 rows/s pacing target, less per-chunk overhead.
   - About 19% of execution is inside chunk transactions (100 × 47 ms of 25.2 s); the rest is
     pacing pauses.
-  - The queue wait is consistent with the 1 s poll interval, since no worker listens for NOTIFY.
-  - Opportunities get no HOT updates because `stage_id` is indexed, as the architecture's index analysis (Section 11) predicts.
+  - The queue wait is consistent with the 1 s poll interval: workers find jobs only by polling.
+  - Opportunities get no HOT updates because `stage_id` is indexed: a HOT update requires that no
+    indexed column changes (DESIGN.md, Section 1).
 
 **B2: submission.**
 - **Observed:**
   - Idle: 33 ms, 58 ms and 176 ms for about 1k, 10k and 50k targets.
   - Under interactive load on W1: 229 ms for 50k.
   - With 4 concurrent 50k submissions, p50 was 218 ms and p95 411 ms.
-  - Under load, the target counts were 49,997 and 9,499 instead of 50,000 and 9,498.
+  - Under load, the target counts differed slightly from 50,000 and 9,498 (49,997–49,999 and
+    9,499).
 - **Interpretation:**
   - With a submission pool of 2, the third and fourth submissions wait for a connection, which
     roughly doubles their latency.
@@ -339,6 +387,36 @@ while W1's 50k job ran, in either workspace.
   - At 50 req/s, neither same-workspace nor cross-workspace load was measurably harmed. This says
     nothing about heavier load.
 
+**B2 unpaced and B3 unpaced: the same job without pacing.**
+- **Observed:**
+  - Alone, the 50k move took 3.0 s [2.8–3.2] from creation to completion: about 0.8 s waiting for
+    a poll, then 2.2 s [2.2–2.4] of execution at 22,502 rows/s [20,747–22,727]. Chunks took 22 ms
+    (p50), against 47 ms paced.
+  - Under the B3 workload on W1, execution was again about 2.2 s. Interactive p95 was 4.2 ms
+    [4.2–4.6] and p99 6.8 ms [5.2–14.9], over 559 requests in 5 runs (paced B3: p95 6.0,
+    p99 8.7 over 3,003).
+  - With moves and cursors drawn from the job's own target set, 19–35 of the target deals per run
+    were moved by hand after the snapshot and skipped by the job. p95 was 3.6 ms and p99 5.0 ms
+    over 569 requests, 162 of them moves.
+  - In every unpaced run: no `503 busy_retry`, no lock-timeout retry, no sampled lock wait, no
+    error, and every invariant held.
+  - The paced target-set comparison (6,287 requests, 1,782 moves): p95 5.8 ms, p99 8.2 ms. One
+    run of five had a p99 of 69.6 ms and a max of 197 ms; the other four had p99 7.1–8.7 ms and
+    max 10.5–76.4 ms.
+- **Interpretation:**
+  - At 50 req/s on this machine, removing pacing did not measurably hurt the same workspace's
+    interactive traffic. That is a statement about this light load, not a general one: the
+    unpaced window holds about 110 requests per run, so its p99 rests on one or two requests.
+  - The target-set workload exercised "manual edits win" (the skips), but it produced almost no
+    row-lock contention. A chunk holds its 500 rows for about 22 ms, and only about 1% of the job's
+    rows are in the in-flight chunk at any moment, so a random manual move rarely meets one. No
+    move waited out the 2 s `lock_timeout`; to force waits, a test would have to aim moves at the
+    chunk being processed.
+  - *Hypothesis, not verified:* the paced outlier run is a scheduling or GC pause on the shared
+    machine. It did not recur in the other four runs and no lock waits were sampled.
+  - Lower latency during unpaced work is consistent with the baseline anomaly under
+    [Limitations](#limitations); compare tails between configurations, not medians.
+
 **B5: chunk size.**
 - **Observed:**
   - Throughput was 1,926–1,994 rows/s for every size.
@@ -358,8 +436,8 @@ while W1's 50k job ran, in either workspace.
 - **Observed:**
   - **Paced:** the makespan was 32.2 s with 1 worker, and 25.8–26.0 s with 2 or 4. With 1 worker,
     W1's own execution was 31.8 s.
-  - **Unpaced:** one job ran at about 22,000 rows/s, and the 65,500-deal workload finished in
-    2.6–3.2 s; the aggregate was 20.6k–24.1k rows/s.
+  - **Unpaced:** W1's job ran at 21,863–22,873 rows/s (medians per worker count), and the
+    63,240-deal workload of five jobs finished in 2.6–3.2 s; the aggregate was 19.9k–24.1k rows/s.
   - W2 p99 was 5.9–7.4 ms (medians) in every configuration.
   - Peak worker connections equalled the replica count, and API connections peaked at 5.
 - **Interpretation:**
@@ -369,18 +447,21 @@ while W1's 50k job ran, in either workspace.
   - Unpaced, more workers barely help, because the 50k W1 job dominates and runs on one worker by
     design.
   - Pacing costs about 11 times the throughput at this load, and removing it showed no
-    interactive harm at 50 req/s. Pacing is meant to protect the database under heavier,
-    concurrent workloads, but that protection was **not measured** here. The default is unchanged
-    on design grounds, not on evidence from this benchmark.
+    interactive harm at 50 req/s, in another workspace (here) or the same one (B3 unpaced).
+    Pacing is meant to bound what one job can take from the database under heavier, concurrent
+    workloads, and that protection was **not measured** here. The default is kept as a
+    conservative design choice, not because this benchmark showed it to be necessary.
 
 **B7: SIGKILL.**
 - **Observed:**
-  - The job was taken over 29.6–30.3 s after the kill, with `attempts = 1`, and resumed.
-  - Total execution was 55.2 s, against 25.2 s uninterrupted.
+  - The job was taken over 29.5–30.1 s after the kill, with `attempts = 1`, and resumed. It
+    completed 39.4–40.0 s after the kill (database clock).
+  - Total execution was 55.1–55.3 s, against 25.2 s uninterrupted.
   - In the plain variant, the kill landed between chunks in all three runs, after one more chunk
     had committed (30,500).
-  - In the mid-chunk variant, `moved_count` stayed at exactly 30,500 through the kill, and the
-    killed backend's session ended about 1.7 s after the signal.
+  - In the mid-chunk variant, `moved_count` stayed at exactly 30,500 through the kill, the next
+    owner was handed cursor 30,500, and the killed backend's session ended about 1.6 s after the
+    signal.
   - In every run, no deal was moved twice, no transition was duplicated, the job completed
     50,000/50,000, and every invariant held.
 - **Interpretation:**
@@ -392,14 +473,32 @@ while W1's 50k job ran, in either workspace.
 **B8: SIGTERM.**
 - **Observed:**
   - The job was queued again with its lease cleared and `attempts = 0`, and another worker
-    claimed it 1.0–1.6 s after the signal.
-  - Total execution was 26.1 s, against 25.2 s uninterrupted.
-  - In the mid-chunk variant, the signalled worker went from 30,500 to 31,000 before yielding. Its
-    log shows `stop requested`, `chunk committed`, then `job yielded` with reason `stop`.
+    claimed it 0.96–1.55 s after the signal. It completed 10.8–11.1 s after the signal.
+  - Total execution was 25.9–26.7 s, against 25.2 s uninterrupted.
+  - In the mid-chunk variant, the signalled worker went from 30,500 to 31,000, yielded with reason
+    `stop`, and the next owner was handed cursor 31,000.
   - Every run completed with every invariant true.
 - **Interpretation:**
   - A graceful stop costs one poll interval, not a lease expiry.
   - The chunk in flight finishes before the job yields, as designed.
+
+## Harness issues
+
+Both were faults in the measurement harness, not the system. Each was fixed before the runs in the
+tables, and the failed run is kept.
+
+- **`docker stop` in the pinned SIGTERM variant (first session).** It blocks until the container
+  exits, so the held row was released too late; the worker hit `lock_timeout` and, correctly,
+  scheduled a job-level retry. The harness now sends SIGTERM with `docker kill --signal TERM`,
+  releases the row, then waits for the exit.
+- **A racy read in the pinned SIGTERM check (second session).** The check read `moved_count` after
+  the signalled worker's session ended and expected 31,000. After a SIGTERM yield nothing waits for
+  a lease, so in one run another worker had already claimed the job and committed a chunk: it read
+  31,500. The handover itself was as documented (the next owner was handed cursor 31,000,
+  `attempts = 0`, every invariant held). The check now judges the cursor handed to the next owner.
+  Under the old check this happened in 1 of the 6 pinned SIGTERM runs made with the current
+  harness. The run is in
+  [`benchmark/results/excluded/`](benchmark/results/excluded/), and B8 was rerun with the fix.
 
 ## Limitations
 
@@ -408,13 +507,16 @@ while W1's 50k job ran, in either workspace.
   behind the VM's filesystem layer, with laptop fsync behaviour.
 - **Other containers.** Idle containers of two unrelated projects were running throughout (under
   2% CPU each, about 2 GB RAM in total). They were not stopped.
-- **Light interactive load, no saturation point.** 50 req/s per workspace, from the architecture,
+- **Light interactive load, no saturation point.** 50 req/s per workspace, the design's target rate,
   is light for this hardware. The results show that bulk work did not hurt interactive traffic at
   this rate, not where it starts to. No run increased the load until something degraded.
 - **Pacing hides most chunk-size and worker effects on throughput**, by design.
-- **Short unpaced runs.** The unpaced B6 runs show the raw rate (about 22,000 rows/s for one job),
-  but they last only about 3 s. Their latency windows hold about 110–140 requests per run, so
-  their p99 rests on few samples.
+- **Short unpaced runs.** The unpaced runs (B2 unpaced, B3 unpaced, B6) show the raw rate (about
+  22,000 rows/s for one job), but a 50k job executes for only about 2.2 s. Their latency windows
+  hold about 110–140 requests per run, so their p99 rests on few samples.
+- **Little row-lock contention was produced.** Even with moves aimed at the job's target set,
+  manual moves rarely met a row of the in-flight chunk, and none waited out the 2 s
+  `lock_timeout`, so `503 busy_retry` was never observed in a benchmark (the tests do force it).
 - **Coarse wait sampling.** Wait events were sampled every 100 ms, so short waits can be missed.
   "0 Lock waits" means none was seen, not that none happened.
 - **The baseline is not a clean lower bound on this machine.** Interactive p50 was lower while a
@@ -432,7 +534,8 @@ None of the following was tested. The results above should not be read as eviden
   real network round trips.
 - Interactive load beyond 50 req/s per workspace, more than two loaded workspaces, or the load at
   which bulk work starts to degrade interactive latency.
-- Whether pacing prevents harm under heavy load, which is its purpose.
+- Whether pacing prevents harm under heavy load, which is its purpose; and interactive latency
+  when manual moves deliberately target the rows of the chunk in flight.
 - More than five concurrent jobs, or more workers than workspaces with work.
 - Long-running behaviour: hours of sustained jobs, vacuum and bloat of `bulk_job_items` and
   `stage_transitions`, and checkpoint interaction.
